@@ -16,6 +16,8 @@ import {
   SPIKE_BORDER_INSET,
   type CourseLayout
 } from "./TrackData";
+import { applyLevelVisualTheme, createLevelUpgradeRuntime, getCourseLevelById, prepareLayoutForUpgrades, type LevelUpgradeRuntime } from "./levels";
+import { isCourseId, type CourseId } from "@/lib/courseIds";
 import { NEUTRAL_TOUCH_INPUT, type GameHudState, type GameMode, type RunFinishSummary, type SeatDisplayState, type SoloControlScheme, type TouchDriveInput } from "./types";
 
 interface RemoteSeatInput {
@@ -28,6 +30,8 @@ interface RemoteSeatInput {
 
 export interface GameEngineConfig {
   container: HTMLElement;
+  levelId?: string;
+  layout?: CourseLayout;
   mode: GameMode;
   localPlayerId: string;
   localNickname: string;
@@ -49,6 +53,8 @@ export class GameEngine {
   private resizeObserver: ResizeObserver;
 
   private layout: CourseLayout;
+  private readonly levelId: CourseId;
+  private upgradeRuntime?: LevelUpgradeRuntime;
   private trackRig: TrackSceneRig;
   private raftRig: RaftRig;
   private particles: ParticleSystem;
@@ -184,8 +190,12 @@ export class GameEngine {
     this.scene.add(sun);
 
     // Build World, Raft, and Particles
-    this.layout = buildCourseLayout();
-    this.trackRig = buildTrackScene(this.scene, this.layout);
+    this.levelId = isCourseId(cfg.levelId) ? cfg.levelId : "original";
+    const level = getCourseLevelById(this.levelId);
+    this.layout = prepareLayoutForUpgrades(cfg.layout ?? level?.buildLayout() ?? buildCourseLayout(), level?.optionalUpgrades);
+    if (level) applyLevelVisualTheme(this.scene, level.visualTheme);
+    this.trackRig = buildTrackScene(this.scene, this.layout, level?.visualTheme);
+    if (level?.optionalUpgrades) this.upgradeRuntime = createLevelUpgradeRuntime(this.scene, this.layout, level.optionalUpgrades, level.visualTheme);
     this.raftRig = buildRaftRig(this.seatCount);
     this.scene.add(this.raftRig.root);
     this.refreshOccupiedSeats();
@@ -401,6 +411,7 @@ export class GameEngine {
         timeMs: ev.timeMs ?? this.elapsedMs,
         popsCount: this.popsCount,
         mode: this.mode,
+        levelId: this.levelId,
         teamNames: this.getActiveTeamNames(),
         playerCount: Math.max(1, this.roomPlayers.length)
       });
@@ -714,6 +725,20 @@ export class GameEngine {
       this.angularVel += totalLean * 2.6 * dt;
     }
 
+    // Optional course mechanics run on the authoritative host; guests animate
+    // the same props using the synchronized world clock.
+    if (this.upgradeRuntime && !this.finished) {
+      const state = { rx: this.rx, rz: this.rz, vx: this.vx, vz: this.vz, angularVel: this.angularVel };
+      const result = this.upgradeRuntime.stepPhysics(state, this.worldTime, dt);
+      this.rx = state.rx; this.rz = state.rz;
+      this.vx = state.vx; this.vz = state.vz; this.angularVel = state.angularVel;
+      if (result.bounced) {
+        this.sound.playWaterSplash(0.5);
+        this.particles.spawnRipple(this.rx, this.rz, 1.2, 3.8, 0.65);
+      }
+      if (result.poppedReason) { this.triggerPop(result.poppedReason); return; }
+    }
+
     // Water Drag & Braking
     const linearDrag = activeBrakeCount > 0 ? 4.4 : 1.55;
     const damp = Math.exp(-linearDrag * dt);
@@ -780,6 +805,7 @@ export class GameEngine {
         timeMs: Math.round(this.elapsedMs),
         popsCount: this.popsCount,
         mode: this.mode,
+        levelId: this.levelId,
         teamNames: this.getActiveTeamNames(),
         playerCount: this.mode === "solo" ? 1 : Math.max(1, this.roomPlayers.length)
       });
@@ -1035,6 +1061,7 @@ export class GameEngine {
       }
     );
 
+    this.upgradeRuntime?.updateVisuals(this.worldTime, this.rx, this.rz);
     this.particles.update(dt);
     this.updateCamera(dt);
     this.renderer.render(this.scene, this.camera);
@@ -1063,6 +1090,19 @@ export class GameEngine {
     this.clearInputs();
     this.resizeObserver.disconnect();
     this.sound.dispose();
+    // Dispose GPU resources once per mesh/material/texture when changing courses.
+    const resources = new Set<THREE.BufferGeometry | THREE.Material | THREE.Texture>();
+    this.scene.traverse((object) => {
+      if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points) {
+        resources.add(object.geometry);
+        for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+          resources.add(material);
+          for (const value of Object.values(material)) if (value instanceof THREE.Texture) resources.add(value);
+        }
+      }
+    });
+    for (const resource of resources) resource.dispose();
+    this.upgradeRuntime?.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     if (this.renderer.domElement.parentNode === this.container) {

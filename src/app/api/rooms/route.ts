@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isCourseId } from "@/lib/courseIds";
 import { createRoom, hasNeonDatabase } from "@/lib/db";
 
 import { setVoiceSession } from "@/lib/voice-session";
@@ -19,7 +20,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "playerId is required" }, { status: 400 });
     }
 
-    const room = await createRoom(playerId, nickname, preferredSeat);
+    const levelId = body.levelId ?? "original";
+    if (!isCourseId(levelId)) return NextResponse.json({ error: "Unknown course." }, { status: 400 });
+    const room = await createRoom(playerId, nickname, preferredSeat, levelId);
     const response = NextResponse.json({ room });
     setVoiceSession(req, response, room.code, playerId);
     return response;

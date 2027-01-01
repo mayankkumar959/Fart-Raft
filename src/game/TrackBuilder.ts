@@ -286,18 +286,25 @@ function buildSpikedDoorPanel(width: number, height: number, thickness: number):
   return panel;
 }
 
-export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout): TrackSceneRig {
+export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout, theme?: import("./levels/types").CourseVisualTheme): TrackSceneRig {
   // 1. Vibrant Sunny Cartoon Water Plane covering the entire course
   const waterTexture = createWaterTexture();
   const waterMat = new THREE.MeshStandardMaterial({
     map: waterTexture,
-    color: "#22b3f5",
+    color: theme?.waterHex ?? "#22b3f5",
     roughness: 0.24,
     metalness: 0.08
   });
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(520, 660), waterMat);
+  const bounds = theme ? layout.samples.reduce((b, sample) => ({
+    minX: Math.min(b.minX, sample.x), maxX: Math.max(b.maxX, sample.x),
+    minZ: Math.min(b.minZ, sample.z), maxZ: Math.max(b.maxZ, sample.z)
+  }), { minX: 0, maxX: 0, minZ: 0, maxZ: 0 }) : null;
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(
+    bounds ? Math.max(520, bounds.maxX - bounds.minX + 240) : 520,
+    bounds ? Math.max(660, bounds.maxZ - bounds.minZ + 240) : 660
+  ), waterMat);
   water.rotation.x = -Math.PI / 2;
-  water.position.set(0, 0, -220);
+  water.position.set(bounds ? (bounds.minX + bounds.maxX) / 2 : 0, 0, bounds ? (bounds.minZ + bounds.maxZ) / 2 : -220);
   water.receiveShadow = true;
   scene.add(water);
 
@@ -354,9 +361,9 @@ export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout): Track
     }
   }
 
-  const grassMat = new THREE.MeshStandardMaterial({ color: "#52c437", roughness: 0.78 });
-  const sandyCliffMat = new THREE.MeshStandardMaterial({ color: "#f09846", roughness: 0.85 });
-  const purpleBumperMat = new THREE.MeshStandardMaterial({ color: "#9c3fc4", roughness: 0.42, metalness: 0.08 });
+  const grassMat = new THREE.MeshStandardMaterial({ color: theme?.grassHex ?? "#52c437", roughness: 0.78 });
+  const sandyCliffMat = new THREE.MeshStandardMaterial({ color: theme?.cliffHex ?? "#f09846", roughness: 0.85 });
+  const purpleBumperMat = new THREE.MeshStandardMaterial({ color: theme?.spikeBumperHex ?? "#9c3fc4", roughness: 0.42, metalness: 0.08 });
 
   scene.add(buildRibbonMesh(leftInner, leftGrassOuter, 1.55, -0.5, grassMat));
   scene.add(buildRibbonMesh(rightGrassOuter, rightInner, 1.55, -0.5, grassMat));

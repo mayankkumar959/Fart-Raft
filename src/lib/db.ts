@@ -1,3 +1,4 @@
+import { courseIdForRoom, coursePrefix, generateCourseRoomCode, type CourseId } from "./courseIds";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, isRaftSeat, type LeaderboardEntry, type RoomPlayer, type RoomState, type SignalMessage } from "./types";
 
@@ -122,36 +123,41 @@ export async function ensureSchema(): Promise<boolean> {
   return true;
 }
 
-export function generateRoomCode(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code = "";
-  for (let i = 0; i < 6; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return code;
+export function generateRoomCode(levelId: CourseId = "original"): string {
+  return generateCourseRoomCode(levelId);
 }
 
-export async function createRoom(playerId: string, nickname: string, preferredSeat?: number): Promise<RoomState> {
+export async function createRoom(playerId: string, nickname: string, preferredSeat?: number, levelId: CourseId = "original"): Promise<RoomState> {
   const safeName = nickname.trim().slice(0, 20) || "Bear1";
   const seat = isRaftSeat(preferredSeat) ? preferredSeat : 0;
-  const code = generateRoomCode();
+  let code = generateRoomCode(levelId);
   const isNeon = await ensureSchema();
   const sql = getSql();
 
   if (isNeon && sql) {
-    // Cleanup stale rooms older than 6 hours
     await sql`DELETE FROM rooms WHERE updated_at < NOW() - INTERVAL '6 hours'`;
-    await sql`
-      INSERT INTO rooms (code, host_player_id, status)
-      VALUES (${code}, ${playerId}, 'lobby')
-    `;
-    await sql`
-      INSERT INTO room_players (room_code, player_id, nickname, seat_index, is_ready, is_host)
-      VALUES (${code}, ${playerId}, ${safeName}, ${seat}, true, true)
-    `;
-    return (await getRoom(code))!;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const inserted = await sql`
+        INSERT INTO rooms (code, host_player_id, status)
+        VALUES (${code}, ${playerId}, 'lobby')
+        ON CONFLICT (code) DO NOTHING RETURNING code
+      `;
+      if (inserted.length) {
+        await sql`
+          INSERT INTO room_players (room_code, player_id, nickname, seat_index, is_ready, is_host)
+          VALUES (${code}, ${playerId}, ${safeName}, ${seat}, true, true)
+        `;
+        return (await getRoom(code))!;
+      }
+      code = generateRoomCode(levelId);
+    }
+    throw new Error("Could not allocate a room code");
   }
 
+  for (let attempt = 0; mem.rooms.has(code); attempt++) {
+    if (attempt >= 12) throw new Error("Could not allocate a room code");
+    code = generateRoomCode(levelId);
+  }
   mem.rooms.set(code, { code, hostPlayerId: playerId, status: "lobby", updatedAt: Date.now() });
   mem.players.set(code, [
     {
@@ -459,22 +465,26 @@ export async function pullSignals(
   );
 }
 
-export async function getLeaderboard(limit = 15): Promise<{ entries: LeaderboardEntry[]; dbConnected: boolean }> {
+export async function getLeaderboard(limit = 15, levelId: CourseId = "original", sort: "time" | "pops" = "time"): Promise<{ entries: LeaderboardEntry[]; dbConnected: boolean }> {
   const isNeon = await ensureSchema();
   const sql = getSql();
 
   if (isNeon && sql) {
+    const prefix = coursePrefix(levelId);
     const rows = await sql`
       SELECT id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at
       FROM leaderboard_runs
-      ORDER BY time_ms ASC, created_at DESC
+      WHERE (${prefix}::text = '' AND (room_code IS NULL OR room_code NOT LIKE '0%'))
+         OR (${prefix}::text <> '' AND room_code LIKE ${prefix + "%"})
+      ORDER BY CASE WHEN ${sort}::text = 'pops' THEN pops_count ELSE time_ms END ASC,
+               CASE WHEN ${sort}::text = 'pops' THEN time_ms ELSE pops_count END ASC, created_at DESC
       LIMIT ${limit}
     `;
     return {
       dbConnected: true,
       entries: rows.map((r) => ({
         id: Number(r.id),
-        roomCode: r.room_code ? String(r.room_code) : null,
+        roomCode: r.mode === "coop" && r.room_code ? String(r.room_code) : null,
         mode: (r.mode === "coop" ? "coop" : "solo") as "solo" | "coop",
         teamNames: Array.isArray(r.team_names) ? r.team_names.map(String) : [],
         timeMs: Number(r.time_ms),
@@ -485,7 +495,9 @@ export async function getLeaderboard(limit = 15): Promise<{ entries: Leaderboard
     };
   }
 
-  const sorted = [...mem.leaderboard].sort((a, b) => a.timeMs - b.timeMs).slice(0, limit);
+  const sorted = mem.leaderboard.filter(entry => courseIdForRoom(entry.roomCode) === levelId)
+    .sort((a, b) => (sort === "pops" ? a.popsCount - b.popsCount || a.timeMs - b.timeMs : a.timeMs - b.timeMs || a.popsCount - b.popsCount)
+      || b.id - a.id).slice(0, limit).map(entry => ({ ...entry, roomCode: entry.mode === "coop" ? entry.roomCode : null }));
   return { entries: sorted, dbConnected: false };
 }
 
@@ -513,7 +525,7 @@ export async function recordLeaderboardRun(input: {
     const r = rows[0];
     return {
       id: Number(r.id),
-      roomCode: r.room_code ? String(r.room_code) : null,
+      roomCode: r.mode === "coop" && r.room_code ? String(r.room_code) : null,
       mode: r.mode === "coop" ? "coop" : "solo",
       teamNames: Array.isArray(r.team_names) ? r.team_names.map(String) : cleanNames,
       timeMs: Number(r.time_ms),
@@ -534,5 +546,5 @@ export async function recordLeaderboardRun(input: {
     createdAt: new Date().toISOString()
   };
   mem.leaderboard.push(entry);
-  return entry;
+  return { ...entry, roomCode: entry.mode === "coop" ? entry.roomCode : null };
 }

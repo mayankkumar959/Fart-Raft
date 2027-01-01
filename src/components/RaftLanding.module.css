@@ -327,3 +327,8 @@
 .headerActions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; }
 .headerActions button:focus-visible { outline: 3px solid #ac4931; outline-offset: 3px; border-radius: 5px; }
 @media (max-width: 440px) { .headerActions { gap: 6px; } .headerActions .scoreLink { font-size: .73rem; gap: 4px; } }
+
+.courseChoice { display: grid; gap: 7px; margin: 13px 0; color: #123348; font-weight: 800; font-size: 14px; }
+.courseChoice > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.courseChoice small { color: #12576a; background: #d5f6ee; border-radius: 100px; padding: 3px 9px; font-size: 11px; }
+.courseChoice p { margin: 0; font-size: 12px; line-height: 1.45; font-weight: 500; color: #31586a; }

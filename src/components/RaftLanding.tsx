@@ -4,6 +4,8 @@ import Image from "next/image";
 import { useState } from "react";
 import { ArrowRight, ChevronDown, Mic, Play, Trophy, Users, Waves } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS } from "@/lib/types";
+import { COURSE_OPTIONS, courseDetails } from "@/game/levels/catalog";
+import type { CourseId } from "@/lib/courseIds";
 import { LeaderboardPanel } from "./LeaderboardPanel";
 import { PwaInstallButton } from "./PwaInstall";
 import styles from "./RaftLanding.module.css";
@@ -12,6 +14,8 @@ interface RaftLandingProps {
   nickname: string;
   onNicknameChange: (name: string) => void;
   preferredSeat: number;
+  selectedCourseId: CourseId;
+  onCourseChange: (id: CourseId) => void;
   onPreferredSeatChange: (seat: number) => void;
   loading: boolean;
   error: string | null;
@@ -49,7 +53,7 @@ export function RaftLanding(props: RaftLandingProps) {
 
         {showLeaderboard && (
           <section id="raft-landing-scores" className={styles.scores} aria-label="Speedrun leaderboard">
-            <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} />
+            <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={props.selectedCourseId} />
           </section>
         )}
 
@@ -89,6 +93,15 @@ export function RaftLanding(props: RaftLandingProps) {
                     </select>
                   </label>
                 </div>
+                <label className={styles.courseChoice}>
+                  <span>Choose a course <small>{courseDetails(props.selectedCourseId).difficulty}</small></span>
+                  <select value={props.selectedCourseId} disabled={props.loading} onChange={event => props.onCourseChange(event.target.value as CourseId)}>
+                    {COURSE_OPTIONS.map((course, index) => (
+                      <option key={course.levelId} value={course.levelId}>{index + 1}. {course.name}</option>
+                    ))}
+                  </select>
+                  <p>{courseDetails(props.selectedCourseId).lobbyDescription}</p>
+                </label>
                 <button type="submit" className={styles.create} disabled={props.loading}>
                   Create Co-op Room <ArrowRight size={20} aria-hidden="true" />
                 </button>

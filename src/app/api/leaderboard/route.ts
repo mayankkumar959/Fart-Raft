@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { courseIdForRoom, isCourseId, leaderboardScope } from "@/lib/courseIds";
 import { getLeaderboard, hasNeonDatabase, recordLeaderboardRun } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const data = await getLeaderboard(15);
+    const level = req.nextUrl.searchParams.get("level") ?? "original";
+    if (!isCourseId(level)) return NextResponse.json({ error: "Unknown course." }, { status: 400 });
+    const data = await getLeaderboard(15, level, req.nextUrl.searchParams.get("sort") === "pops" ? "pops" : "time");
     return NextResponse.json(data);
   } catch (err) {
     console.error("GET /api/leaderboard error:", err);
@@ -19,9 +22,18 @@ export async function POST(req: NextRequest) {
   }
   try {
     const body = await req.json();
+    const mode = body.mode === "coop" ? "coop" : "solo";
+    const roomCode = body.roomCode ? String(body.roomCode).trim().toUpperCase() : null;
+    const level = body.levelId ?? (mode === "coop" ? courseIdForRoom(roomCode) : "original");
+    if (!isCourseId(level) || (mode === "coop" && (!roomCode || !/^(?:[A-Z2-9]{6}|0[1-8][A-Z2-9]{4})$/.test(roomCode) || courseIdForRoom(roomCode) !== level))) {
+      return NextResponse.json({ error: "Invalid course or room." }, { status: 400 });
+    }
+    if (![body.timeMs, body.popsCount ?? 0, body.playerCount ?? 1].every(value => Number.isFinite(Number(value)))) {
+      return NextResponse.json({ error: "Invalid run statistics." }, { status: 400 });
+    }
     const entry = await recordLeaderboardRun({
-      roomCode: body.roomCode ? String(body.roomCode) : null,
-      mode: body.mode === "coop" ? "coop" : "solo",
+      roomCode: leaderboardScope(level, roomCode, mode),
+      mode,
       teamNames: Array.isArray(body.teamNames) ? body.teamNames.map(String) : ["Bear"],
       timeMs: Number(body.timeMs ?? 0),
       popsCount: Number(body.popsCount ?? 0),

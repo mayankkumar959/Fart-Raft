@@ -1,37 +1,46 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Trophy, Database, RefreshCw, Flame, Users, User } from "lucide-react";
+import type { CourseId } from "@/lib/courseIds";
+import { courseDetails } from "@/game/levels/catalog";
 import { formatRunTime, type LeaderboardEntry } from "@/lib/types";
 
 interface LeaderboardPanelProps {
   refreshTrigger?: number;
+  courseId?: CourseId;
 }
 
-export function LeaderboardPanel({ refreshTrigger = 0 }: LeaderboardPanelProps) {
+export function LeaderboardPanel({ refreshTrigger = 0, courseId = "original" }: LeaderboardPanelProps) {
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [dbConnected, setDbConnected] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
 
+  const [sort, setSort] = useState<"time" | "pops">("time");
+  const requestId = useRef(0);
   const load = async () => {
+    const current = ++requestId.current;
     setLoading(true);
     try {
-      const res = await fetch("/api/leaderboard", { cache: "no-store" });
+      const res = await fetch(`/api/leaderboard?level=${courseId}&sort=${sort}`, { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
+        if (current !== requestId.current) return;
         setEntries(data.entries ?? []);
         setDbConnected(Boolean(data.dbConnected));
       }
     } catch {
       // Ignore transient errors
     } finally {
-      setLoading(false);
+      if (current === requestId.current) setLoading(false);
     }
   };
 
   useEffect(() => {
+    setEntries([]);
     void load();
-  }, [refreshTrigger]);
+    return () => { requestId.current++; };
+  }, [refreshTrigger, courseId, sort]);
 
   return (
     <div className="bg-slate-900/90 backdrop-blur-md border-2 border-slate-700/80 rounded-3xl p-4 text-white cartoon-card flex flex-col max-h-[520px]">
@@ -57,6 +66,15 @@ export function LeaderboardPanel({ refreshTrigger = 0 }: LeaderboardPanelProps) 
         </button>
       </div>
 
+      <div className="mb-3">
+        <p className="mb-2 text-sm font-semibold text-sky-200">{courseDetails(courseId).name}</p>
+        <div className="flex gap-2">
+          {(["time", "pops"] as const).map(value => <button key={value} type="button" aria-pressed={sort === value}
+            onClick={() => setSort(value)} className={`rounded-xl px-3 py-2 text-xs font-bold ${sort === value ? "bg-lime-300 text-slate-950" : "bg-slate-800 text-white"}`}>
+            {value === "time" ? "Fastest time" : "Fewest pops"}
+          </button>)}
+        </div>
+      </div>
       <div className="overflow-y-auto space-y-2 pr-1 flex-1">
         {loading && entries.length === 0 ? (
           <div className="text-center text-slate-400 py-8 text-sm">Loading fastest tooters...</div>

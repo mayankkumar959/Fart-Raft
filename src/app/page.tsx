@@ -6,6 +6,7 @@ import { WebRTCManager, type GamePeerState } from "@/lib/webrtc";
 import { useLiveKitVoice } from "@/lib/use-livekit-voice";
 import type { GameEngine } from "@/game/GameEngine";
 import type { TouchDriveInput, GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from "@/game/types";
+import { courseIdForRoom, type CourseId } from "@/lib/courseIds";
 import { GameCanvas } from "@/components/GameCanvas";
 import { InGameHUD } from "@/components/InGameHUD";
 import { LobbyOverlay } from "@/components/LobbyOverlay";
@@ -51,6 +52,7 @@ const INITIAL_HUD: GameHudState = {
 export default function HomePage() {
   const [playerId, setPlayerId] = useState<string>("bear-init");
   const [nickname, setNickname] = useState<string>("Klurge");
+  const [selectedCourseId, setSelectedCourseId] = useState<CourseId>("original");
   const [preferredSeat, setPreferredSeat] = useState<number>(0);
 
   const [inGame, setInGame] = useState<boolean>(false);
@@ -67,6 +69,7 @@ export default function HomePage() {
   const [leaderboardRefresh, setLeaderboardRefresh] = useState<number>(0);
 
   const roomCode = room?.code ?? null;
+  const activeCourseId = roomCode ? courseIdForRoom(roomCode) : selectedCourseId;
   const voice = useLiveKitVoice(roomCode, playerId);
   const [gamePeers, setGamePeers] = useState<Record<string, GamePeerState>>({});
   const localSpeaking = Boolean(voice.speaking[playerId]);
@@ -197,7 +200,8 @@ export default function HomePage() {
         body: JSON.stringify({
           playerId,
           nickname: nickname.trim() || "Bear1",
-          preferredSeat
+          preferredSeat,
+          levelId: selectedCourseId
         })
       });
       const data = await res.json();
@@ -311,6 +315,7 @@ export default function HomePage() {
           body: JSON.stringify({
             roomCode: room?.code ?? null,
             mode: summary.mode,
+            levelId: summary.levelId ?? activeCourseId,
             teamNames: summary.teamNames,
             timeMs: summary.timeMs,
             popsCount: summary.popsCount,
@@ -325,7 +330,7 @@ export default function HomePage() {
         // Ignore
       }
     },
-    [gameMode, room, playerId]
+    [gameMode, room, playerId, activeCourseId]
   );
 
   const meInRoom = room?.players.find((p) => p.playerId === playerId);
@@ -352,6 +357,7 @@ export default function HomePage() {
       {inGame && (
         <GameCanvas
           mode={gameMode}
+          levelId={activeCourseId}
           localPlayerId={playerId}
           localNickname={nickname}
           localSeatIndex={localSeatIndex}
@@ -400,6 +406,8 @@ export default function HomePage() {
           nickname={nickname}
           onNicknameChange={handleNicknameChange}
           preferredSeat={preferredSeat}
+          selectedCourseId={selectedCourseId}
+          onCourseChange={setSelectedCourseId}
           onPreferredSeatChange={setPreferredSeat}
           room={room}
           localPlayerId={playerId}

@@ -8,6 +8,7 @@ import type { GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from
 
 interface GameCanvasProps {
   mode: GameMode;
+  levelId: import("@/lib/courseIds").CourseId;
   localPlayerId: string;
   localNickname: string;
   localSeatIndex: number;
@@ -25,6 +26,7 @@ interface GameCanvasProps {
 
 export function GameCanvas({
   mode,
+  levelId,
   localPlayerId,
   localNickname,
   localSeatIndex,
@@ -52,6 +54,7 @@ export function GameCanvas({
       engine = new GameEngine({
         container: el,
         mode,
+        levelId,
         localPlayerId,
         localNickname,
         localSeatIndex,
@@ -89,7 +92,7 @@ export function GameCanvas({
     return stop;
     // Intentionally mount engine once per active match session or explicit graphics retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, localPlayerId, attempt]);
+  }, [mode, levelId, localPlayerId, attempt]);
 
   useEffect(() => {
     engineRef.current?.sound.setMuted(sfxMuted);

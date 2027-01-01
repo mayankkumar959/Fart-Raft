@@ -43,6 +43,7 @@ export interface GameHudState {
 }
 
 export interface RunFinishSummary {
+  levelId?: import("@/lib/courseIds").CourseId;
   timeMs: number;
   popsCount: number;
   mode: GameMode;

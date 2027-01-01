@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, type RoomState } from "@/lib/types";
 import type { GamePeerState } from "@/lib/webrtc";
+import { courseIdForRoom, type CourseId } from "@/lib/courseIds";
+import { courseDetails } from "@/game/levels/catalog";
 import { LeaderboardPanel } from "./LeaderboardPanel";
 import { RaftLanding } from "./RaftLanding";
 
@@ -21,6 +23,8 @@ interface LobbyOverlayProps {
   nickname: string;
   onNicknameChange: (name: string) => void;
   preferredSeat: number;
+  selectedCourseId: CourseId;
+  onCourseChange: (id: CourseId) => void;
   onPreferredSeatChange: (seat: number) => void;
   room: RoomState | null;
   localPlayerId: string;
@@ -53,6 +57,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
   if (!props.room) return <RaftLanding {...props} />;
 
   const room = props.room;
+  const course = courseDetails(courseIdForRoom(room.code));
   const isHost = room.hostPlayerId === props.localPlayerId;
   const me = room.players.find((p) => p.playerId === props.localPlayerId);
 
@@ -85,7 +90,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                 Fart <span className="text-sky-500">Raft</span>
               </h1>
               <p className="text-sm text-slate-600 mt-1 font-medium">
-                Fart together, dodge spiked gates &amp; crushers, scream on voice chat!
+                Course: <strong>{course.name}</strong> · {course.difficulty}
               </p>
             </div>
           </div>
@@ -292,7 +297,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
 
         {/* Right Side: Global Leaderboard */}
         <div className="lg:col-span-5">
-          <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} />
+          <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={course.levelId} />
         </div>
       </div>
     </div>

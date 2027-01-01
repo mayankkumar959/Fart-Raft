@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DEFAULT_MUTATORS, DEFAULT_COSMETICS, rulesKey, sanitizeCosmetics, validRulesKey, mutatorsForRulesKey, type MutatorConfig, type CosmeticsConfig } from "@/game/features/catalog";
+import type { GhostSample } from "@/game/features/ghostAndRival";
 import { BEAR_SLOTS, type RoomState } from "@/lib/types";
 import { WebRTCManager, type GamePeerState } from "@/lib/webrtc";
 import { useLiveKitVoice } from "@/lib/use-livekit-voice";
 import type { GameEngine } from "@/game/GameEngine";
 import type { TouchDriveInput, GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from "@/game/types";
-import { courseIdForRoom, type CourseId } from "@/lib/courseIds";
+import { courseIdForRoom, isCourseId, type CourseId } from "@/lib/courseIds";
 import { GameCanvas } from "@/components/GameCanvas";
 import { InGameHUD } from "@/components/InGameHUD";
 import { LobbyOverlay } from "@/components/LobbyOverlay";
@@ -24,6 +26,7 @@ function getOrCreatePlayerId(): string {
 }
 
 const INITIAL_HUD: GameHudState = {
+  levelId: "original", courseName: "Classic Rapids", spicyTimer: 0, syncComboCount: 0, mutators: DEFAULT_MUTATORS,
   elapsedMs: 0,
   runActive: false,
   finished: false,
@@ -54,6 +57,9 @@ export default function HomePage() {
   const [nickname, setNickname] = useState<string>("");
   const [inviteRoomCode, setInviteRoomCode] = useState("");
   const [selectedCourseId, setSelectedCourseId] = useState<CourseId>("original");
+  const [mutators, setMutators] = useState<MutatorConfig>(DEFAULT_MUTATORS);
+  const [cosmetics, setCosmetics] = useState<CosmeticsConfig>(DEFAULT_COSMETICS);
+  const [topGhostPath, setTopGhostPath] = useState<GhostSample[] | null>(null);
   const [preferredSeat, setPreferredSeat] = useState<number>(0);
 
   const [inGame, setInGame] = useState<boolean>(false);
@@ -71,6 +77,25 @@ export default function HomePage() {
 
   const roomCode = room?.code ?? null;
   const activeCourseId = roomCode ? courseIdForRoom(roomCode) : selectedCourseId;
+  const activeMutators = room?.mutators ?? mutators;
+  const activeCosmetics = room?.cosmetics ?? cosmetics;
+  const activeRules = rulesKey(activeMutators);
+  useEffect(() => {
+    try { setCosmetics(sanitizeCosmetics(JSON.parse(localStorage.getItem("raft_deluxe_style") ?? "null"))); } catch {}
+  }, []);
+  const handleCosmeticsChange = (value: CosmeticsConfig) => {
+    setCosmetics(value);
+    try { localStorage.setItem("raft_deluxe_style", JSON.stringify(value)); } catch {}
+  };
+  useEffect(() => {
+    if (!inGame) return;
+    let cancelled = false;
+    setTopGhostPath(null);
+    void fetch(`/api/leaderboard?level=${activeCourseId}&rules=${activeRules}&includeGhost=1`, {cache:"no-store"})
+      .then(res => res.ok ? res.json() : null)
+      .then(data => { if (!cancelled) setTopGhostPath(data?.topGhost ?? null); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [inGame, activeCourseId, activeRules]);
   const voice = useLiveKitVoice(roomCode, playerId);
   const [gamePeers, setGamePeers] = useState<Record<string, GamePeerState>>({});
   const localSpeaking = Boolean(voice.speaking[playerId]);
@@ -86,6 +111,10 @@ export default function HomePage() {
     const savedName = sessionStorage.getItem("raft_explicit_player_name");
 
     const params = new URLSearchParams(window.location.search);
+    const levelParam = params.get("level");
+    const ruleParam = params.get("rules");
+    if (isCourseId(levelParam)) setSelectedCourseId(levelParam);
+    if (ruleParam && validRulesKey(ruleParam)) setMutators(mutatorsForRulesKey(ruleParam));
     const inviteCode = params.get("room");
     if (inviteCode && /^[A-Z0-9]{6}$/i.test(inviteCode)) {
       setInviteRoomCode(inviteCode.toUpperCase());
@@ -204,7 +233,7 @@ export default function HomePage() {
           playerId,
           nickname: nickname.trim(),
           preferredSeat,
-          levelId: selectedCourseId
+          levelId: selectedCourseId, mutators, cosmetics
         })
       });
       const data = await res.json();
@@ -324,7 +353,7 @@ export default function HomePage() {
             teamNames: summary.teamNames,
             timeMs: summary.timeMs,
             popsCount: summary.popsCount,
-            playerCount: summary.playerCount
+            playerCount: summary.playerCount, mutators: summary.mutators, ghostPath: summary.ghostPath
           })
         });
         if (res.ok) {
@@ -363,6 +392,7 @@ export default function HomePage() {
         <GameCanvas
           mode={gameMode}
           levelId={activeCourseId}
+          mutators={activeMutators} cosmetics={activeCosmetics} topGhostPath={topGhostPath}
           localPlayerId={playerId}
           localNickname={nickname}
           localSeatIndex={localSeatIndex}
@@ -404,6 +434,7 @@ export default function HomePage() {
           onRestart={() => engineRef.current?.resetFullRun()}
           onExitToLobby={handleBackToLobby}
           onTouchControls={handleTouchInput}
+          onCallout={id => engineRef.current?.triggerLocalCallout(id)}
         />
       )}
 
@@ -415,6 +446,8 @@ export default function HomePage() {
           onNicknameChange={handleNicknameChange}
           preferredSeat={preferredSeat}
           selectedCourseId={selectedCourseId}
+          mutators={mutators} onMutatorsChange={setMutators}
+          cosmetics={cosmetics} onCosmeticsChange={handleCosmeticsChange}
           onCourseChange={setSelectedCourseId}
           onPreferredSeatChange={setPreferredSeat}
           room={room}

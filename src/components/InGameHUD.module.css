@@ -305,3 +305,6 @@
   .rightTools .voiceControl { width:44px; min-width:44px; min-height:44px; padding:0; }
   .rightTools .voiceControl span { display:none; }
 }
+
+.callouts { pointer-events:auto; position:absolute; right: max(0.75rem, env(safe-area-inset-right)); top: 50%; transform: translateY(-50%); display:flex; gap:4px; flex-direction:column; }
+@media (pointer: coarse) { .callouts { left: max(0.6rem, env(safe-area-inset-left)); right:auto; top: 46%; } }

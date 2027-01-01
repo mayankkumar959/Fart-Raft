@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import { ArrowRight, ChevronDown, Flag, Mic, Play, Trophy, Users, Waves } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS } from "@/lib/types";
 import { COURSE_OPTIONS, courseDetails } from "@/game/levels/catalog";
+import { rulesKey, type CosmeticsConfig, type MutatorConfig } from "@/game/features/catalog";
+import { CourseAndStylePicker } from "./CourseAndStylePicker";
 import type { CourseId } from "@/lib/courseIds";
 import { LeaderboardPanel } from "./LeaderboardPanel";
 import { PwaInstallButton } from "./PwaInstall";
@@ -16,6 +18,10 @@ interface RaftLandingProps {
   onNicknameChange: (name: string) => void;
   preferredSeat: number;
   selectedCourseId: CourseId;
+  mutators: MutatorConfig;
+  onMutatorsChange: (value: MutatorConfig) => void;
+  cosmetics: CosmeticsConfig;
+  onCosmeticsChange: (value: CosmeticsConfig) => void;
   onCourseChange: (id: CourseId) => void;
   onPreferredSeatChange: (seat: number) => void;
   loading: boolean;
@@ -55,7 +61,7 @@ export function RaftLanding(props: RaftLandingProps) {
 
         {showLeaderboard && (
           <section id="raft-landing-scores" className={styles.scores} aria-label="Speedrun leaderboard">
-            <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={props.selectedCourseId} />
+            <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={props.selectedCourseId} ruleKey={rulesKey(props.mutators)} />
           </section>
         )}
 
@@ -64,7 +70,7 @@ export function RaftLanding(props: RaftLandingProps) {
             <div className={styles.eyebrow}><Flag size={14} aria-hidden="true" /> 9 rivers · 1 ridiculous raft</div>
             <h1 id="raft-title" className={styles.title}>Fart <span>Raft</span></h1>
             <p className={styles.tagline}>Big toots.<br />Bigger teamwork.</p>
-            <p className={styles.description}>Race through wild rivers with your friends, dodge traps and blast your way to the finish.</p>
+            <p className={styles.description}>Race through wild rivers with friends, grab spicy pickups, style your raft, and try wild chaos modes.</p>
             <ul className={styles.features} aria-label="Game features">
               <li><Users size={16} aria-hidden="true" /> {MIN_COOP_PLAYERS}–{MAX_COOP_PLAYERS} players</li>
               <li><Mic size={16} aria-hidden="true" /> Voice chat</li>
@@ -100,15 +106,10 @@ export function RaftLanding(props: RaftLandingProps) {
                     </select>
                   </label>
                 </div>
-                <label className={styles.courseChoice}>
-                  <span>Choose a course <small>{courseDetails(props.selectedCourseId).difficulty}</small></span>
-                  <select value={props.selectedCourseId} disabled={props.loading} onChange={event => props.onCourseChange(event.target.value as CourseId)}>
-                    {COURSE_OPTIONS.map((course, index) => (
-                      <option key={course.levelId} value={course.levelId}>{index + 1}. {course.name}</option>
-                    ))}
-                  </select>
-                  <p>{courseDetails(props.selectedCourseId).lobbyDescription}</p>
-                </label>
+                <CourseAndStylePicker levelId={props.selectedCourseId} onLevelChange={id => props.onCourseChange(id as CourseId)}
+                  mutators={props.mutators} onMutatorsChange={props.onMutatorsChange}
+                  cosmetics={props.cosmetics} onCosmeticsChange={props.onCosmeticsChange} compact />
+                <p className="text-[11px] text-slate-600 mt-1.5">Course, style and chaos rules apply to everyone in a new co-op room.</p>
                 <div className={styles.launchActions}>
                   <button type="submit" className={styles.create} disabled={props.loading || !props.nickname.trim()}>
                     <Users size={18} aria-hidden="true" /> Create Co-op <ArrowRight size={17} aria-hidden="true" />

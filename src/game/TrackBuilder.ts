@@ -706,14 +706,15 @@ export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout, theme?
   };
 
   const setCheckpointActivated = (cpIndex: number) => {
-    for (let i = 0; i <= cpIndex && i < checkpointVisuals.length; i++) {
+    for (let i = 1; i < checkpointVisuals.length; i++) {
       const vis = checkpointVisuals[i];
-      if (!vis.activated) {
-        vis.activated = true;
-        vis.flagMat.color.set("#22c55e");
-        vis.flagMat.emissive.set("#166534");
-        (vis.ringMesh.material as THREE.MeshBasicMaterial).color.set("#4ade80");
-        (vis.ringMesh.material as THREE.MeshBasicMaterial).opacity = 0.16;
+      const active = i <= cpIndex;
+      if (vis.activated !== active) {
+        vis.activated = active;
+        vis.flagMat.color.set(active ? "#22c55e" : "#facc15");
+        vis.flagMat.emissive.set(active ? "#166534" : "#000000");
+        (vis.ringMesh.material as THREE.MeshBasicMaterial).color.set(active ? "#4ade80" : "#fde047");
+        (vis.ringMesh.material as THREE.MeshBasicMaterial).opacity = active ? 0.16 : 0.38;
       }
     }
   };

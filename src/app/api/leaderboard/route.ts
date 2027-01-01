@@ -1,3 +1,5 @@
+import { CLASSIC_MUTATORS, rulesKey, validRulesKey } from "@/game/features/catalog";
+import { getRoom } from "@/lib/db";
 import { NextRequest, NextResponse } from "next/server";
 import { courseIdForRoom, isCourseId, leaderboardScope } from "@/lib/courseIds";
 import { getLeaderboard, hasNeonDatabase, recordLeaderboardRun } from "@/lib/db";
@@ -8,7 +10,9 @@ export async function GET(req: NextRequest) {
   try {
     const level = req.nextUrl.searchParams.get("level") ?? "original";
     if (!isCourseId(level)) return NextResponse.json({ error: "Unknown course." }, { status: 400 });
-    const data = await getLeaderboard(15, level, req.nextUrl.searchParams.get("sort") === "pops" ? "pops" : "time");
+    const rule = req.nextUrl.searchParams.get("rules") ?? "classic";
+    if (!validRulesKey(rule)) return NextResponse.json({ error: "Invalid rules." }, { status: 400 });
+    const data = await getLeaderboard(15, level, req.nextUrl.searchParams.get("sort") === "pops" ? "pops" : "time", rule, req.nextUrl.searchParams.get("includeGhost") === "1");
     return NextResponse.json(data);
   } catch (err) {
     console.error("GET /api/leaderboard error:", err);
@@ -31,13 +35,15 @@ export async function POST(req: NextRequest) {
     if (![body.timeMs, body.popsCount ?? 0, body.playerCount ?? 1].every(value => Number.isFinite(Number(value)))) {
       return NextResponse.json({ error: "Invalid run statistics." }, { status: 400 });
     }
+    const room = mode === "coop" && roomCode ? await getRoom(roomCode) : null;
+    const rule = rulesKey(room?.mutators ?? body.mutators ?? CLASSIC_MUTATORS);
     const entry = await recordLeaderboardRun({
       roomCode: leaderboardScope(level, roomCode, mode),
       mode,
       teamNames: Array.isArray(body.teamNames) ? body.teamNames.map(String) : ["Bear"],
       timeMs: Number(body.timeMs ?? 0),
       popsCount: Number(body.popsCount ?? 0),
-      playerCount: Number(body.playerCount ?? 1)
+      playerCount: Number(body.playerCount ?? 1), rulesKey: rule, ghostPath: body.ghostPath
     });
     return NextResponse.json({ entry });
   } catch (err) {

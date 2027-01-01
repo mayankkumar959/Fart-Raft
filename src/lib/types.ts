@@ -1,3 +1,5 @@
+import type { CosmeticsConfig, MutatorConfig } from "@/game/features/catalog";
+import type { GhostSample } from "@/game/features/ghostAndRival";
 export const MIN_COOP_PLAYERS = 2;
 export const SOLO_SEATS = 4;
 
@@ -91,6 +93,8 @@ export interface RoomState {
   status: "lobby" | "playing" | "finished";
   players: RoomPlayer[];
   dbConnected: boolean;
+  mutators: MutatorConfig;
+  cosmetics: CosmeticsConfig;
 }
 
 export interface SignalMessage {
@@ -112,6 +116,8 @@ export interface LeaderboardEntry {
   popsCount: number;
   playerCount: number;
   createdAt: string;
+  rulesKey?: string;
+  ghostPath?: GhostSample[] | null;
 }
 
 export function formatRunTime(ms: number): string {

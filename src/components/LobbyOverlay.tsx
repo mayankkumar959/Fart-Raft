@@ -15,6 +15,8 @@ import {
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, type RoomState } from "@/lib/types";
 import type { GamePeerState } from "@/lib/webrtc";
 import { courseIdForRoom, type CourseId } from "@/lib/courseIds";
+import { rulesKey, type CosmeticsConfig, type MutatorConfig } from "@/game/features/catalog";
+import { CourseAndStylePicker } from "./CourseAndStylePicker";
 import { courseDetails } from "@/game/levels/catalog";
 import { LeaderboardPanel } from "./LeaderboardPanel";
 import { RaftLanding } from "./RaftLanding";
@@ -25,6 +27,10 @@ interface LobbyOverlayProps {
   onNicknameChange: (name: string) => void;
   preferredSeat: number;
   selectedCourseId: CourseId;
+  mutators: MutatorConfig;
+  onMutatorsChange: (value: MutatorConfig) => void;
+  cosmetics: CosmeticsConfig;
+  onCosmeticsChange: (value: CosmeticsConfig) => void;
   onCourseChange: (id: CourseId) => void;
   onPreferredSeatChange: (seat: number) => void;
   room: RoomState | null;
@@ -105,6 +111,9 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
           )}
 
             <div className="space-y-4">
+              <CourseAndStylePicker levelId={course.levelId} mutators={room.mutators} cosmetics={room.cosmetics}
+                 onCosmeticsChange={() => {}} readOnlyCourse compact />
+              <p className="text-xs text-slate-600">Course, style and chaos rules are locked for this room. Create a new room to change them.</p>
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white rounded-2xl p-4">
                 <div>
                   <div className="text-[11px] uppercase tracking-widest text-slate-400 font-bold">Room Code</div>
@@ -291,7 +300,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
 
         {/* Right Side: Global Leaderboard */}
         <div className="lg:col-span-5">
-          <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={course.levelId} />
+          <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={course.levelId} ruleKey={rulesKey(room.mutators)} />
         </div>
       </div>
     </div>

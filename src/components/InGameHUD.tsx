@@ -14,6 +14,7 @@ import {
   HelpCircle,
   Gamepad2, Settings, Zap
 } from "lucide-react";
+import { CALLOUT_OPTIONS, type CalloutId } from "@/game/features/catalog";
 import { BEAR_SLOTS, formatRunTime } from "@/lib/types";
 import { TouchDriveControls } from "./TouchDriveControls";
 import styles from "./InGameHUD.module.css";
@@ -41,6 +42,7 @@ interface InGameHUDProps {
   onEnableOrToggleMic: () => void;
   onRestart: () => void;
   onExitToLobby: () => void;
+  onCallout: (id: CalloutId) => void;
   onTouchControls: (input: TouchDriveInput) => void;
 }
 
@@ -165,6 +167,10 @@ export function InGameHUD(props: InGameHUDProps) {
             )}
 
           </div>
+          {(hud.spicyTimer > 0 || hud.syncComboCount > 0) && <div className="flex gap-1 justify-center text-[10px] font-bold">
+            {hud.spicyTimer > 0 && <span className="rounded-full bg-orange-500 text-white px-2 py-1">SPICY {hud.spicyTimer.toFixed(1)}s</span>}
+            {hud.syncComboCount > 0 && <span className="rounded-full bg-amber-300 text-slate-950 px-2 py-1">SYNC ×{hud.syncComboCount}</span>}
+          </div>}
           <div className={styles.boostMeter} data-boosting={hud.boosting}
             role="meter" aria-label="Boost charge" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(100 * hud.boostCharge)}>
             <Zap size={13} aria-hidden /> <span>BOOST</span>
@@ -243,6 +249,8 @@ export function InGameHUD(props: InGameHUDProps) {
               <li><b>V:</b> Mute / Unmute Voice Chat</li>
             </ul>
           )}
+          {props.mode === "coop" && <p className="mt-2 text-sky-200">1–4: quick callouts to your crew.</p>}
+          {hud.mutators.noBrake && <p className="mt-1 text-amber-300">No-brake mode is active.</p>}
         </div>
       )}
 
@@ -258,6 +266,11 @@ export function InGameHUD(props: InGameHUDProps) {
       </div>
 
       {/* BOTTOM BAR: Mobile Touch Buttons + Squad Status Strip */}
+      {props.mode === "coop" && <div className={styles.callouts} aria-label="Quick team callouts">
+        {CALLOUT_OPTIONS.map(opt => <button type="button" key={opt.id} title={opt.keyHint + ": " + opt.label}
+          onClick={e => {props.onCallout(opt.id); e.currentTarget.blur();}} style={{backgroundColor:opt.bgHex}}
+          className="text-white rounded-full border border-white/60 font-bold text-[10px] px-2 py-1 shadow">{opt.label}</button>)}
+      </div>}
       <div className={styles.footer}>
         <div className={styles.crew} style={{ "--crew-count": Math.max(crew.length, 1) } as React.CSSProperties}>
           {crew.map((seat) => {

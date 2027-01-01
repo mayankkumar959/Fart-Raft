@@ -1,3 +1,5 @@
+import type { CalloutId } from "@/game/features/catalog";
+import type { RunAward, RunMedal } from "@/game/features/awards";
 import type { RoomPlayer, SignalMessage } from "./types";
 
 export interface PlayerInputPacket {
@@ -24,6 +26,15 @@ export interface WorldSnapshotPacket {
   trackSampleIndex?: number;
   popsCount: number;
   popTimer: number;
+  spicyTimer?: number;
+  syncComboCount?: number;
+  chilisGrabbed?: number;
+  pickupCooldowns?: number[];
+  medal?: RunMedal;
+  awards?: RunAward[];
+  rivalX?: number;
+  rivalZ?: number;
+  rivalAngle?: number;
   worldTime: number;
   seatFarting: boolean[];
   seatBraking: boolean[];
@@ -34,14 +45,19 @@ export interface WorldSnapshotPacket {
 
 export interface GameEventPacket {
   type: "event";
-  event: "fart" | "pop" | "checkpoint" | "finish" | "reset";
+  event: "fart" | "pop" | "checkpoint" | "finish" | "reset" | "callout" | "chili" | "sync";
   seatIndex?: number;
   variant?: number;
   fartStrength?: import("@/game/fartSamples").FartStrength;
+  calloutId?: CalloutId;
+  chiliId?: number;
+  comboCount?: number;
   x?: number;
   z?: number;
   checkpointIndex?: number;
   timeMs?: number;
+  medal?: RunMedal;
+  awards?: RunAward[];
 }
 
 export type NetPacket = PlayerInputPacket | WorldSnapshotPacket | GameEventPacket;
@@ -114,7 +130,6 @@ export class WebRTCManager {
 
     this.activePeerIds = activeIds;
 
-    // Disconnect removed peers
     for (const [peerId, entry] of Array.from(this.peers.entries())) {
       if (!activeIds.has(peerId)) {
         this.closePeer(entry);
@@ -122,7 +137,6 @@ export class WebRTCManager {
       }
     }
 
-    // Connect new peers
     for (const peerId of Array.from(activeIds)) {
       if (!this.peers.has(peerId)) {
         const entry = this.createPeer(peerId);
@@ -255,7 +269,7 @@ export class WebRTCManager {
           await entry.pc.addIceCandidate(new RTCIceCandidate(cand));
         }
         entry.pendingIce = [];
-          const answer = await entry.pc.createAnswer();
+        const answer = await entry.pc.createAnswer();
         await entry.pc.setLocalDescription(answer);
         await this.sendSignal(sig.fromPlayerId, "answer", entry.pc.localDescription?.toJSON());
       } else if (sig.signalType === "answer") {

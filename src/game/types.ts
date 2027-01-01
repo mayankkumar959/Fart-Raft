@@ -1,3 +1,7 @@
+import type { RunAward, RunMedal } from "./features/awards";
+import type { MutatorConfig } from "./features/catalog";
+import type { GhostSample } from "./features/ghostAndRival";
+
 export type GameMode = "solo" | "coop";
 export type SoloControlScheme = "smart" | "chaos";
 
@@ -26,6 +30,8 @@ export interface SeatDisplayState {
 }
 
 export interface GameHudState {
+  levelId: string;
+  courseName: string;
   elapsedMs: number;
   runActive: boolean;
   finished: boolean;
@@ -37,16 +43,26 @@ export interface GameHudState {
   boosting: boolean;
   boostLocked: boolean;
   progressPercent: number;
+  spicyTimer: number;
+  syncComboCount: number;
+  mutators: MutatorConfig;
   bannerText: string | null;
   bannerTone: "info" | "danger" | "success" | "countdown";
   seats: SeatDisplayState[];
 }
 
 export interface RunFinishSummary {
-  levelId?: import("@/lib/courseIds").CourseId;
+  levelId: import("@/lib/courseIds").CourseId;
+  courseName: string;
+  mutators: MutatorConfig;
   timeMs: number;
   popsCount: number;
   mode: GameMode;
   teamNames: string[];
   playerCount: number;
+  medal: RunMedal;
+  awards: RunAward[];
+  syncCombos: number;
+  chilisGrabbed: number;
+  ghostPath?: GhostSample[] | null;
 }

@@ -1,3 +1,5 @@
+import { CLASSIC_MUTATORS, sanitizeMutators, sanitizeCosmetics, rulesKey, type MutatorConfig, type CosmeticsConfig } from "@/game/features/catalog";
+import { sanitizeGhostPath, type GhostSample } from "@/game/features/ghostAndRival";
 import { courseIdForRoom, coursePrefix, generateCourseRoomCode, type CourseId } from "./courseIds";
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import { MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, isRaftSeat, type LeaderboardEntry, type RoomPlayer, type RoomState, type SignalMessage } from "./types";
@@ -8,7 +10,7 @@ let schemaInitPromise: Promise<void> | null = null;
 
 // In-memory fallback so local development works immediately even before DATABASE_URL is added
 interface MemoryStore {
-  rooms: Map<string, { code: string; hostPlayerId: string; status: "lobby" | "playing" | "finished"; updatedAt: number }>;
+  rooms: Map<string, { code: string; hostPlayerId: string; status: "lobby" | "playing" | "finished"; updatedAt: number; mutators: MutatorConfig; cosmetics: CosmeticsConfig }>;
   players: Map<string, RoomPlayer[]>;
   signals: SignalMessage[];
   nextSignalId: number;
@@ -113,6 +115,14 @@ export async function ensureSchema(): Promise<boolean> {
         CREATE INDEX IF NOT EXISTS idx_leaderboard_best_time
         ON leaderboard_runs (time_ms ASC, created_at DESC)
       `;
+      await sql`
+        DO $$ BEGIN
+          PERFORM pg_advisory_xact_lock(hashtextextended('fart-raft-deluxe-additive-v1', 0));
+          ALTER TABLE rooms ADD COLUMN IF NOT EXISTS mutators JSONB;
+          ALTER TABLE rooms ADD COLUMN IF NOT EXISTS cosmetics JSONB;
+          ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS rules_key VARCHAR(16) NOT NULL DEFAULT 'classic';
+          ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS ghost_path JSONB;
+        END $$`;
       schemaInitialized = true;
     })().catch((err) => {
       schemaInitPromise = null;
@@ -127,8 +137,10 @@ export function generateRoomCode(levelId: CourseId = "original"): string {
   return generateCourseRoomCode(levelId);
 }
 
-export async function createRoom(playerId: string, nickname: string, preferredSeat?: number, levelId: CourseId = "original"): Promise<RoomState> {
+export async function createRoom(playerId: string, nickname: string, preferredSeat?: number, levelId: CourseId = "original", rawMutators?: unknown, rawCosmetics?: unknown): Promise<RoomState> {
   const safeName = nickname.trim().slice(0, 20) || "Bear1";
+  const mutators = sanitizeMutators(rawMutators ?? CLASSIC_MUTATORS);
+  const cosmetics = sanitizeCosmetics(rawCosmetics);
   const seat = isRaftSeat(preferredSeat) ? preferredSeat : 0;
   let code = generateRoomCode(levelId);
   const isNeon = await ensureSchema();
@@ -138,8 +150,8 @@ export async function createRoom(playerId: string, nickname: string, preferredSe
     await sql`DELETE FROM rooms WHERE updated_at < NOW() - INTERVAL '6 hours'`;
     for (let attempt = 0; attempt < 12; attempt++) {
       const inserted = await sql`
-        INSERT INTO rooms (code, host_player_id, status)
-        VALUES (${code}, ${playerId}, 'lobby')
+        INSERT INTO rooms (code, host_player_id, status, mutators, cosmetics)
+        VALUES (${code}, ${playerId}, 'lobby', ${JSON.stringify(mutators)}::jsonb, ${JSON.stringify(cosmetics)}::jsonb)
         ON CONFLICT (code) DO NOTHING RETURNING code
       `;
       if (inserted.length) {
@@ -158,7 +170,7 @@ export async function createRoom(playerId: string, nickname: string, preferredSe
     if (attempt >= 12) throw new Error("Could not allocate a room code");
     code = generateRoomCode(levelId);
   }
-  mem.rooms.set(code, { code, hostPlayerId: playerId, status: "lobby", updatedAt: Date.now() });
+  mem.rooms.set(code, { code, hostPlayerId: playerId, status: "lobby", updatedAt: Date.now(), mutators, cosmetics });
   mem.players.set(code, [
     {
       playerId,
@@ -174,7 +186,7 @@ export async function createRoom(playerId: string, nickname: string, preferredSe
     hostPlayerId: playerId,
     status: "lobby",
     players: mem.players.get(code)!,
-    dbConnected: false
+    dbConnected: false, mutators, cosmetics
   };
 }
 
@@ -185,7 +197,7 @@ export async function getRoom(code: string): Promise<RoomState | null> {
 
   if (isNeon && sql) {
     const rooms = await sql`
-      SELECT code, host_player_id, status FROM rooms WHERE code = ${cleanCode} LIMIT 1
+      SELECT code, host_player_id, status, mutators, cosmetics FROM rooms WHERE code = ${cleanCode} LIMIT 1
     `;
     if (rooms.length === 0) return null;
 
@@ -224,7 +236,7 @@ export async function getRoom(code: string): Promise<RoomState | null> {
       hostPlayerId,
       status: (rooms[0].status as RoomState["status"]) ?? "lobby",
       players,
-      dbConnected: true
+      dbConnected: true, mutators: sanitizeMutators(rooms[0].mutators ?? CLASSIC_MUTATORS), cosmetics: sanitizeCosmetics(rooms[0].cosmetics)
     };
   }
 
@@ -240,7 +252,7 @@ export async function getRoom(code: string): Promise<RoomState | null> {
     hostPlayerId: room.hostPlayerId,
     status: room.status,
     players: list,
-    dbConnected: false
+    dbConnected: false, mutators: room.mutators ?? CLASSIC_MUTATORS, cosmetics: sanitizeCosmetics(room.cosmetics)
   };
 }
 
@@ -467,23 +479,24 @@ export async function pullSignals(
   );
 }
 
-export async function getLeaderboard(limit = 15, levelId: CourseId = "original", sort: "time" | "pops" = "time"): Promise<{ entries: LeaderboardEntry[]; dbConnected: boolean }> {
+export async function getLeaderboard(limit = 15, levelId: CourseId = "original", sort: "time" | "pops" = "time", rule = "classic", includeGhost = false): Promise<{ entries: LeaderboardEntry[]; dbConnected: boolean; topGhost?: GhostSample[] | null }> {
   const isNeon = await ensureSchema();
   const sql = getSql();
 
   if (isNeon && sql) {
     const prefix = coursePrefix(levelId);
     const rows = await sql`
-      SELECT id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at
+      SELECT id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at, ghost_path
       FROM leaderboard_runs
-      WHERE (${prefix}::text = '' AND (room_code IS NULL OR room_code NOT LIKE '0%'))
-         OR (${prefix}::text <> '' AND room_code LIKE ${prefix + "%"})
+      WHERE rules_key = ${rule} AND ((${prefix}::text = '' AND (room_code IS NULL OR room_code NOT LIKE '0%'))
+         OR (${prefix}::text <> '' AND room_code LIKE ${prefix + "%"}))
       ORDER BY CASE WHEN ${sort}::text = 'pops' THEN pops_count ELSE time_ms END ASC,
                CASE WHEN ${sort}::text = 'pops' THEN time_ms ELSE pops_count END ASC, created_at DESC
       LIMIT ${limit}
     `;
     return {
       dbConnected: true,
+      topGhost: includeGhost ? sanitizeGhostPath(rows[0]?.ghost_path, Number(rows[0]?.time_ms)) : undefined,
       entries: rows.map((r) => ({
         id: Number(r.id),
         roomCode: r.mode === "coop" && r.room_code ? String(r.room_code) : null,
@@ -497,10 +510,10 @@ export async function getLeaderboard(limit = 15, levelId: CourseId = "original",
     };
   }
 
-  const sorted = mem.leaderboard.filter(entry => courseIdForRoom(entry.roomCode) === levelId)
+  const sorted = mem.leaderboard.filter(entry => courseIdForRoom(entry.roomCode) === levelId && (entry.rulesKey ?? "classic") === rule)
     .sort((a, b) => (sort === "pops" ? a.popsCount - b.popsCount || a.timeMs - b.timeMs : a.timeMs - b.timeMs || a.popsCount - b.popsCount)
       || b.id - a.id).slice(0, limit).map(entry => ({ ...entry, roomCode: entry.mode === "coop" ? entry.roomCode : null }));
-  return { entries: sorted, dbConnected: false };
+  return { entries: sorted.map(({ ghostPath, ...entry }) => entry), dbConnected: false, topGhost: includeGhost ? sorted[0]?.ghostPath ?? null : undefined };
 }
 
 export async function recordLeaderboardRun(input: {
@@ -510,18 +523,22 @@ export async function recordLeaderboardRun(input: {
   timeMs: number;
   popsCount: number;
   playerCount: number;
+  rulesKey?: string;
+  ghostPath?: unknown;
 }): Promise<LeaderboardEntry> {
   const cleanNames = input.teamNames.slice(0, MAX_COOP_PLAYERS).map((n) => n.trim().slice(0, 20) || "Bear");
   const safeTime = Math.max(5000, Math.min(3600000, Math.floor(input.timeMs)));
   const safePops = Math.max(0, Math.min(999, Math.floor(input.popsCount)));
   const safeCount = Math.max(1, Math.min(MAX_COOP_PLAYERS, Math.floor(input.playerCount)));
+  const rule = input.rulesKey ?? "classic";
+  const ghost = sanitizeGhostPath(input.ghostPath, safeTime);
   const isNeon = await ensureSchema();
   const sql = getSql();
 
   if (isNeon && sql) {
     const rows = await sql`
-      INSERT INTO leaderboard_runs (room_code, mode, team_names, time_ms, pops_count, player_count)
-      VALUES (${input.roomCode ?? null}, ${input.mode}, ${JSON.stringify(cleanNames)}::jsonb, ${safeTime}, ${safePops}, ${safeCount})
+      INSERT INTO leaderboard_runs (room_code, mode, team_names, time_ms, pops_count, player_count, rules_key, ghost_path)
+      VALUES (${input.roomCode ?? null}, ${input.mode}, ${JSON.stringify(cleanNames)}::jsonb, ${safeTime}, ${safePops}, ${safeCount}, ${rule}, ${ghost ? JSON.stringify(ghost) : null}::jsonb)
       RETURNING id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at
     `;
     const r = rows[0];
@@ -545,7 +562,7 @@ export async function recordLeaderboardRun(input: {
     timeMs: safeTime,
     popsCount: safePops,
     playerCount: safeCount,
-    createdAt: new Date().toISOString()
+    createdAt: new Date().toISOString(), rulesKey: rule, ghostPath: ghost
   };
   mem.leaderboard.push(entry);
   return { ...entry, roomCode: entry.mode === "coop" ? entry.roomCode : null };

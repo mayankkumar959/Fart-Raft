@@ -46,3 +46,13 @@ CREATE TABLE IF NOT EXISTS leaderboard_runs (
 
 CREATE INDEX IF NOT EXISTS idx_leaderboard_best_time
   ON leaderboard_runs (time_ms ASC, created_at DESC);
+
+-- Deluxe upgrade: additive, leaves legacy room codes and course rankings intact.
+-- Prepared locally; do not run against a live database until release is approved.
+DO $$ BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('fart-raft-deluxe-additive-v1', 0));
+  ALTER TABLE rooms ADD COLUMN IF NOT EXISTS mutators JSONB;
+  ALTER TABLE rooms ADD COLUMN IF NOT EXISTS cosmetics JSONB;
+  ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS rules_key VARCHAR(16) NOT NULL DEFAULT 'classic';
+  ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS ghost_path JSONB;
+END $$;

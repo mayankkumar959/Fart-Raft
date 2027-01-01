@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { CosmeticsConfig, MutatorConfig } from "@/game/features/catalog";
+import type { GhostSample } from "@/game/features/ghostAndRival";
 import type { RoomPlayer } from "@/lib/types";
 import type { WebRTCManager } from "@/lib/webrtc";
 import { GameEngine } from "@/game/GameEngine";
@@ -9,6 +11,7 @@ import type { GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from
 interface GameCanvasProps {
   mode: GameMode;
   levelId: import("@/lib/courseIds").CourseId;
+  mutators: MutatorConfig; cosmetics: CosmeticsConfig; topGhostPath: GhostSample[] | null;
   localPlayerId: string;
   localNickname: string;
   localSeatIndex: number;
@@ -26,7 +29,7 @@ interface GameCanvasProps {
 
 export function GameCanvas({
   mode,
-  levelId,
+  levelId, mutators, cosmetics, topGhostPath,
   localPlayerId,
   localNickname,
   localSeatIndex,
@@ -54,7 +57,7 @@ export function GameCanvas({
       engine = new GameEngine({
         container: el,
         mode,
-        levelId,
+        levelId, mutators, cosmetics, topGhostPath,
         localPlayerId,
         localNickname,
         localSeatIndex,
@@ -93,6 +96,8 @@ export function GameCanvas({
     // Intentionally mount engine once per active match session or explicit graphics retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, levelId, localPlayerId, attempt]);
+
+  useEffect(() => { engineRef.current?.setTopGhostPath(topGhostPath); }, [topGhostPath, attempt, engineRef]);
 
   useEffect(() => {
     engineRef.current?.sound.setMuted(sfxMuted);

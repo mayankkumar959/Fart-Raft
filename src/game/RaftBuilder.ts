@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import { BEAR_SLOTS } from "@/lib/types";
+import { DEFAULT_COSMETICS, type CosmeticsConfig } from "./features/catalog";
+import { buildProceduralBearHat, buildRaftSkinFigurehead, getRaftSkin } from "./features/cosmetics";
 
 export interface BearRig {
   seatIndex: number;
@@ -7,10 +9,16 @@ export interface BearRig {
   torsoGroup: THREE.Group;
   leftFoot: THREE.Mesh;
   rightFoot: THREE.Mesh;
+  hatSpinner?: THREE.Object3D;
   nametagSprite: THREE.Sprite;
   nametagCanvas: HTMLCanvasElement;
   nametagCtx: CanvasRenderingContext2D;
   nametagTexture: THREE.CanvasTexture;
+  calloutSprite: THREE.Sprite;
+  calloutCanvas: HTMLCanvasElement;
+  calloutCtx: CanvasRenderingContext2D;
+  calloutTexture: THREE.CanvasTexture;
+  calloutTimer: number;
   lastTagKey: string;
   outwardLocal: THREE.Vector2; // (ox, oz) in raft local XZ
 }
@@ -20,8 +28,10 @@ export interface RaftRig {
   ringMesh: THREE.Group;
   bears: BearRig[];
   updateNametag: (seatIndex: number, name: string, speaking: boolean, isLocal: boolean) => void;
+  showCallout: (seatIndex: number, text: string, bgHex: string, durationSec?: number) => void;
   updateAnimations: (
     time: number,
+    dt: number,
     farting: readonly boolean[],
     braking: readonly boolean[],
     speed: number
@@ -47,7 +57,6 @@ function drawNametagCanvas(
   const x = (canvas.width - pillW) / 2;
   const y = (canvas.height - pillH) / 2;
 
-  // Rounded pill background
   ctx.beginPath();
   ctx.roundRect(x, y, pillW, pillH, 34);
   ctx.fillStyle = speaking
@@ -70,7 +79,44 @@ function drawNametagCanvas(
   ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2);
 }
 
-function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
+function drawCalloutBubbleCanvas(
+  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+  text: string,
+  bgHex: string
+): void {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = "900 48px system-ui, -apple-system, sans-serif";
+  const tw = ctx.measureText(text).width;
+  const pillW = Math.min(canvas.width - 20, Math.max(190, tw + 56));
+  const pillH = 74;
+  const x = (canvas.width - pillW) / 2;
+  const y = 10;
+
+  ctx.beginPath();
+  ctx.roundRect(x, y, pillW, pillH, 30);
+  ctx.fillStyle = bgHex;
+  ctx.fill();
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = "#ffffff";
+  ctx.stroke();
+
+  // Speech pointer triangle
+  ctx.beginPath();
+  ctx.moveTo(canvas.width / 2 - 14, y + pillH - 2);
+  ctx.lineTo(canvas.width / 2 + 14, y + pillH - 2);
+  ctx.lineTo(canvas.width / 2, y + pillH + 20);
+  ctx.closePath();
+  ctx.fillStyle = bgHex;
+  ctx.fill();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(text, canvas.width / 2, y + pillH / 2 + 2);
+}
+
+function buildCartoonBear(seatIndex: number, seatCount: number, cosmetics: CosmeticsConfig): BearRig {
   const meta = BEAR_SLOTS[seatIndex];
   const angle = (seatIndex * 2 * Math.PI) / seatCount;
   const ox = -Math.sin(angle);
@@ -81,7 +127,6 @@ function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
   group.position.set(ox * rimRadius, 0.55, oz * rimRadius);
   if (seatCount > 4) group.scale.setScalar(0.85);
 
-  // Face inward toward raft center (0, 0, 0) so butt sticks OUT over the water!
   const faceAngle = Math.atan2(-ox, -oz);
   group.rotation.y = faceAngle;
 
@@ -108,32 +153,27 @@ function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
   const torsoGroup = new THREE.Group();
   group.add(torsoGroup);
 
-  // Plump chubby pear-shaped torso
   const torso = new THREE.Mesh(new THREE.SphereGeometry(0.62, 16, 14), bodyMat);
   torso.scale.set(0.96, 1.12, 0.88);
   torso.position.set(0, 0.45, -0.05);
   torso.castShadow = true;
   torsoGroup.add(torso);
 
-  // Cute round belly patch facing inward
   const belly = new THREE.Mesh(new THREE.SphereGeometry(0.45, 14, 12), bellyMat);
   belly.scale.set(0.88, 1.0, 0.5);
   belly.position.set(0, 0.42, 0.36);
   torsoGroup.add(belly);
 
-  // Cute round tail/butt sticking outward (-Z in bear local space)
   const tail = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 10), bodyMat);
   tail.position.set(0, 0.2, -0.58);
   torsoGroup.add(tail);
 
-  // Head
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.46, 16, 14), bodyMat);
   head.position.set(0, 1.18, 0.08);
   head.scale.set(1.06, 0.94, 0.98);
   head.castShadow = true;
   torsoGroup.add(head);
 
-  // Snout
   const snout = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), bellyMat);
   snout.scale.set(1.2, 0.85, 0.9);
   snout.position.set(0, 1.08, 0.46);
@@ -143,7 +183,6 @@ function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
   nose.position.set(0, 1.14, 0.62);
   torsoGroup.add(nose);
 
-  // Eyes & Ears (Green slot gets cute frog eye bumps, others get round bear ears!)
   if (meta.key === "green") {
     for (const side of [-1, 1]) {
       const bump = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), bodyMat);
@@ -174,7 +213,14 @@ function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
     }
   }
 
-  // Stubby arms reaching forward to grip the inflatable raft rim
+  // Procedural Bear Hat!
+  let hatSpinner: THREE.Object3D | undefined;
+  const builtHat = buildProceduralBearHat(cosmetics.hat);
+  if (builtHat) {
+    torsoGroup.add(builtHat.group);
+    hatSpinner = builtHat.spinner;
+  }
+
   for (const side of [-1, 1]) {
     const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.45, 6, 10), bodyMat);
     arm.position.set(side * 0.52, 0.56, 0.34);
@@ -184,7 +230,6 @@ function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
     torsoGroup.add(arm);
   }
 
-  // Dangling legs/feet hanging off the outside edge
   const leftFoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.42, 6, 10), bodyMat);
   leftFoot.position.set(-0.27, -0.18, -0.12);
   leftFoot.rotation.x = -0.18;
@@ -212,10 +257,29 @@ function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
     depthTest: false
   });
   const sprite = new THREE.Sprite(spriteMat);
-  sprite.position.set(0, 2.38, 0);
+  sprite.position.set(0, 2.48, 0);
   sprite.scale.set(2.5, 0.56, 1);
   sprite.renderOrder = 20;
   group.add(sprite);
+
+  // Floating 3D Callout Comic Bubble Sprite (above nametag)
+  const calloutCanvas = document.createElement("canvas");
+  calloutCanvas.width = 512;
+  calloutCanvas.height = 128;
+  const calloutCtx = calloutCanvas.getContext("2d")!;
+  const calloutTexture = new THREE.CanvasTexture(calloutCanvas);
+  calloutTexture.minFilter = THREE.LinearFilter;
+  const calloutMat = new THREE.SpriteMaterial({
+    map: calloutTexture,
+    transparent: true,
+    depthTest: false
+  });
+  const calloutSprite = new THREE.Sprite(calloutMat);
+  calloutSprite.position.set(0, 3.35, 0);
+  calloutSprite.scale.set(2.7, 0.68, 1);
+  calloutSprite.renderOrder = 25;
+  calloutSprite.visible = false;
+  group.add(calloutSprite);
 
   return {
     seatIndex,
@@ -223,25 +287,32 @@ function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
     torsoGroup,
     leftFoot,
     rightFoot,
+    hatSpinner,
     nametagSprite: sprite,
     nametagCanvas: canvas,
     nametagCtx: ctx,
     nametagTexture: texture,
+    calloutSprite,
+    calloutCanvas,
+    calloutCtx,
+    calloutTexture,
+    calloutTimer: 0,
     lastTagKey: `${meta.defaultName}|0|0`,
     outwardLocal: new THREE.Vector2(ox, oz)
   };
 }
 
-export function buildRaftRig(seatCount: number): RaftRig {
+export function buildRaftRig(seatCount: number, cosmetics: CosmeticsConfig = DEFAULT_COSMETICS): RaftRig {
   const root = new THREE.Group();
   const ringMesh = new THREE.Group();
   root.add(ringMesh);
 
-  // Cream/beige inflatable outer donut tube (exact match to video!)
+  const skin = getRaftSkin(cosmetics.raftSkin);
+
   const tubeMat = new THREE.MeshStandardMaterial({
-    color: "#ead3a0",
-    roughness: 0.42,
-    metalness: 0.05
+    color: skin.tubeHex,
+    roughness: cosmetics.raftSkin === "gold" ? 0.25 : 0.42,
+    metalness: cosmetics.raftSkin === "gold" ? 0.4 : 0.05
   });
   const tube = new THREE.Mesh(new THREE.TorusGeometry(1.52, 0.52, 18, 36), tubeMat);
   tube.rotation.x = Math.PI / 2;
@@ -250,9 +321,8 @@ export function buildRaftRig(seatCount: number): RaftRig {
   tube.receiveShadow = true;
   ringMesh.add(tube);
 
-  // Recessed sage-green cushioned inner deck
   const deckMat = new THREE.MeshStandardMaterial({
-    color: "#76a85c",
+    color: skin.deckHex,
     roughness: 0.65,
     metalness: 0.02
   });
@@ -261,9 +331,8 @@ export function buildRaftRig(seatCount: number): RaftRig {
   deck.receiveShadow = true;
   ringMesh.add(deck);
 
-  // Inner darker trim ring
   const trimMat = new THREE.MeshStandardMaterial({
-    color: "#527841",
+    color: skin.trimHex,
     roughness: 0.7
   });
   const trim = new THREE.Mesh(new THREE.TorusGeometry(1.16, 0.08, 10, 28), trimMat);
@@ -271,9 +340,8 @@ export function buildRaftRig(seatCount: number): RaftRig {
   trim.position.y = 0.38;
   ringMesh.add(trim);
 
-  // Rubber straps between seats
   const strapMat = new THREE.MeshStandardMaterial({
-    color: "#d94e45",
+    color: skin.strapHex,
     roughness: 0.45,
     metalness: 0.06
   });
@@ -286,7 +354,13 @@ export function buildRaftRig(seatCount: number): RaftRig {
     ringMesh.add(strap);
   }
 
-  const bears = Array.from({ length: seatCount }, (_, seat) => buildCartoonBear(seat, seatCount));
+  // Optional Flamingo / Duck figurehead
+  const figurehead = buildRaftSkinFigurehead(cosmetics.raftSkin);
+  if (figurehead) {
+    ringMesh.add(figurehead);
+  }
+
+  const bears = Array.from({ length: seatCount }, (_, seat) => buildCartoonBear(seat, seatCount, cosmetics));
   for (const b of bears) {
     ringMesh.add(b.group);
   }
@@ -301,13 +375,22 @@ export function buildRaftRig(seatCount: number): RaftRig {
     bear.nametagTexture.needsUpdate = true;
   };
 
+  const showCallout = (seatIndex: number, text: string, bgHex: string, durationSec = 2.0) => {
+    const bear = bears[seatIndex];
+    if (!bear) return;
+    drawCalloutBubbleCanvas(bear.calloutCtx, bear.calloutCanvas, text, bgHex);
+    bear.calloutTexture.needsUpdate = true;
+    bear.calloutTimer = durationSec;
+    bear.calloutSprite.visible = true;
+  };
+
   const updateAnimations = (
     time: number,
+    dt: number,
     farting: readonly boolean[],
     braking: readonly boolean[],
     speed: number
   ) => {
-    // Gentle water bobbing
     ringMesh.position.y = Math.sin(time * 3.1) * 0.075;
     ringMesh.rotation.z = Math.sin(time * 2.4) * 0.035;
     ringMesh.rotation.x = Math.cos(time * 2.0) * 0.03;
@@ -318,7 +401,6 @@ export function buildRaftRig(seatCount: number): RaftRig {
       const isBraking = braking[i];
 
       if (isFarting) {
-        // Hilarious strain/inflate wobble while farting!
         const pulse = 1 + Math.sin(time * 38 + i) * 0.09;
         b.torsoGroup.scale.set(1.12 * pulse, 0.92, 1.12 * pulse);
         b.torsoGroup.rotation.x = 0.24 + Math.sin(time * 28) * 0.06;
@@ -327,8 +409,17 @@ export function buildRaftRig(seatCount: number): RaftRig {
         b.torsoGroup.rotation.x = THREE.MathUtils.lerp(b.torsoGroup.rotation.x, Math.sin(time * 3 + i) * 0.04, 0.15);
       }
 
+      if (b.hatSpinner) {
+        b.hatSpinner.rotation.y += dt * (isFarting ? 26 : 3.5);
+      }
+
+      if (b.calloutTimer > 0) {
+        b.calloutTimer = Math.max(0, b.calloutTimer - dt);
+        b.calloutSprite.visible = b.calloutTimer > 0;
+        b.calloutSprite.position.y = 3.35 + Math.sin(time * 10 + i) * 0.09;
+      }
+
       if (isBraking) {
-        // Kick feet hard in water to brake!
         b.leftFoot.rotation.x = -0.55 + Math.sin(time * 22) * 0.35;
         b.rightFoot.rotation.x = -0.55 - Math.sin(time * 22) * 0.35;
       } else {
@@ -341,7 +432,6 @@ export function buildRaftRig(seatCount: number): RaftRig {
 
   const getBearNozzleWorldPos = (seatIndex: number, target: THREE.Vector3): THREE.Vector3 => {
     const bear = bears[seatIndex];
-    // Nozzle sits just outside the bear's butt (-Z in bear local space)
     target.set(0, 0.25, -0.78);
     bear.group.localToWorld(target);
     return target;
@@ -352,6 +442,7 @@ export function buildRaftRig(seatCount: number): RaftRig {
     ringMesh,
     bears,
     updateNametag,
+    showCallout,
     updateAnimations,
     getBearNozzleWorldPos
   };

@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
 
     const levelId = body.levelId ?? "original";
     if (!isCourseId(levelId)) return NextResponse.json({ error: "Unknown course." }, { status: 400 });
-    const room = await createRoom(playerId, nickname, preferredSeat, levelId);
+    const room = await createRoom(playerId, nickname, preferredSeat, levelId, body.mutators, body.cosmetics);
     const response = NextResponse.json({ room });
     setVoiceSession(req, response, room.code, playerId);
     return response;

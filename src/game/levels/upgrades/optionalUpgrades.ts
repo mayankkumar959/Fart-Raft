@@ -353,6 +353,7 @@ export function createLevelUpgradeRuntime(
 
     // Smoothly blend atmospheric fog if raft enters a FogZoneSpec (Foglight Creek)
     if (fogZones.length > 0 && scene.fog instanceof THREE.Fog) {
+      let targetColor = baseTheme?.fogHex ?? "#87dcff";
       let targetNear = baseTheme?.fogNear ?? 78;
       let targetFar = baseTheme?.fogFar ?? 195;
       for (const fz of fogZones) {
@@ -361,11 +362,13 @@ export function createLevelUpgradeRuntime(
         const minZ = Math.min(fz.startZ, fz.endZ) - 12;
         const maxZ = Math.max(fz.startZ, fz.endZ) + 12;
         if (raftX >= minX && raftX <= maxX && raftZ >= minZ && raftZ <= maxZ) {
+          targetColor = fz.fogHex;
           targetNear = fz.fogNear;
           targetFar = fz.fogFar;
           break;
         }
       }
+      scene.fog.color.lerp(new THREE.Color(targetColor), 0.06);
       scene.fog.near = THREE.MathUtils.lerp(scene.fog.near, targetNear, 0.06);
       scene.fog.far = THREE.MathUtils.lerp(scene.fog.far, targetFar, 0.06);
     }

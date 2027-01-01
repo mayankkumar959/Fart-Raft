@@ -1,6 +1,34 @@
 import * as THREE from "three";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, SOLO_SEATS, isRaftSeat, type RoomPlayer } from "@/lib/types";
 import type { GameEventPacket, NetPacket, PlayerInputPacket, WebRTCManager, WorldSnapshotPacket } from "@/lib/webrtc";
+import { computeComedyAwards, computeRunMedal, type SeatTelemetry } from "./features/awards";
+import {
+  CALLOUT_OPTIONS,
+  DEFAULT_COSMETICS,
+  DEFAULT_MUTATORS,
+  ORIGINAL_COURSE_ID,
+  getCourseCatalogEntry,
+  reverseCourseLayout,
+  sanitizeMutators,
+  type CalloutId,
+  type CosmeticsConfig,
+  type MutatorConfig
+} from "./features/catalog";
+import { getFartTrailColors } from "./features/cosmetics";
+import {
+  createGhostRaftController,
+  createRivalRaftController,
+  type GhostRaftController,
+  type GhostSample,
+  type RivalRaftController
+} from "./features/ghostAndRival";
+import { createChiliPickupManager, type ChiliPickupManager } from "./features/pickups";
+import {
+  applyLevelVisualTheme,
+  createLevelUpgradeRuntime,
+  prepareLayoutForUpgrades,
+  type LevelUpgradeRuntime
+} from "./levels/upgrades/optionalUpgrades";
 import { ParticleSystem } from "./ParticleSystem";
 import { buildRaftRig, type RaftRig } from "./RaftBuilder";
 import { SoundEngine } from "./SoundEngine";
@@ -8,7 +36,6 @@ import { fartStrengthForSpeed, isFartStrength, type FartStrength } from "./fartS
 import { freshBoost, stepBoost, type BoostState } from "./boost";
 import { buildTrackScene, type TrackSceneRig } from "./TrackBuilder";
 import {
-  buildCourseLayout,
   findNearestTrackSample,
   getCrusherState,
   getGateOpenFactor,
@@ -17,7 +44,6 @@ import {
   SPIKE_BORDER_INSET,
   type CourseLayout
 } from "./TrackData";
-import { applyLevelVisualTheme, createLevelUpgradeRuntime, getCourseLevelById, prepareLayoutForUpgrades, type LevelUpgradeRuntime } from "./levels";
 import { isCourseId, type CourseId } from "@/lib/courseIds";
 import { NEUTRAL_TOUCH_INPUT, type GameHudState, type GameMode, type RunFinishSummary, type SeatDisplayState, type SoloControlScheme, type TouchDriveInput } from "./types";
 
@@ -29,11 +55,16 @@ interface RemoteSeatInput {
   updatedAt: number;
 }
 
+const SPICY_FLAME_COLORS = [0xff4500, 0xff7b00, 0xffd000, 0xe11d48] as const;
+
 export interface GameEngineConfig {
   container: HTMLElement;
   levelId?: string;
   layout?: CourseLayout;
   mode: GameMode;
+  mutators?: Partial<MutatorConfig>;
+  cosmetics?: CosmeticsConfig;
+  topGhostPath?: GhostSample[] | null;
   localPlayerId: string;
   localNickname: string;
   localSeatIndex: number;
@@ -53,10 +84,18 @@ export class GameEngine {
   private camera: THREE.PerspectiveCamera;
   private resizeObserver: ResizeObserver;
 
+  private readonly courseName: string;
+  private readonly mutators: MutatorConfig;
+  private readonly cosmetics: CosmeticsConfig;
+  private readonly fartTrailColors: readonly number[];
+
   private layout: CourseLayout;
   private readonly levelId: CourseId;
   private upgradeRuntime?: LevelUpgradeRuntime;
   private trackRig: TrackSceneRig;
+  private chiliManager: ChiliPickupManager;
+  private ghostRaft: GhostRaftController;
+  private rivalRaft: RivalRaftController;
   private raftRig: RaftRig;
   private particles: ParticleSystem;
   public sound: SoundEngine;
@@ -83,28 +122,46 @@ export class GameEngine {
   private angularVel = 0;
   private nearestSampleIdx = 4;
 
-  // Progression & Timers
+  // Progression, Pickups, Sync Combos & Timers
   private worldTime = 0;
   private elapsedMs = 0;
   private runActive = false;
   private finished = false;
   private checkpointIndex = 0;
   private popsCount = 0;
-  private popTimer = 0; // > 0 while exploded waiting to respawn
+  private popTimer = 0;
+  private spicyTimer = 0;
+  private syncComboCount = 0;
+  private syncCooldown = 0;
+  private chilisGrabbed = 0;
   private cameraShake = 0;
   private bannerText: string | null = "CROSS START TO BEGIN!";
   private bannerTone: GameHudState["bannerTone"] = "info";
   private bannerTimer = 3.0;
 
-  // Seat Input & Gas Pressure State
+  // Seat Input, Gas Pressure & Comedy Award Telemetry
   private readonly seatCount: number;
   private seatFarting: boolean[];
+  private prevSeatFarting: boolean[];
   private seatBraking: boolean[];
   private seatPressure: number[];
   private seatBoost: BoostState[];
   private seatSpeaking: boolean[];
   private seatFartCooldown: number[];
+  private seatFartStartAt: number[];
+  private seatLastFartAt: number[];
+  private seatFartSeconds: number[];
+  private seatBrakeSeconds: number[];
+  private seatBlameScore: number[];
+  private seatSyncTriggers: number[];
   private remoteInputs: Map<number, RemoteSeatInput> = new Map();
+
+  // Ghost Recording
+  private recordedGhost: GhostSample[] = [];
+  private finishDetails: Pick<GameEventPacket, "medal" | "awards"> | null = null;
+  private calloutTimes = new Map<number, number>();
+  private ghostSampleAccum = 0;
+  private ghostSampleInterval = 0.5;
 
   // Keyboard & Pointer Input State
   private keys: Set<string> = new Set();
@@ -136,11 +193,26 @@ export class GameEngine {
     this.mode = cfg.mode;
     this.seatCount = this.mode === "solo" ? SOLO_SEATS : MAX_COOP_PLAYERS;
     this.seatFarting = Array<boolean>(this.seatCount).fill(false);
+    this.prevSeatFarting = Array<boolean>(this.seatCount).fill(false);
     this.seatBraking = Array<boolean>(this.seatCount).fill(false);
     this.seatSpeaking = Array<boolean>(this.seatCount).fill(false);
     this.seatPressure = Array<number>(this.seatCount).fill(1);
     this.seatBoost = Array.from({ length: this.seatCount }, freshBoost);
     this.seatFartCooldown = Array<number>(this.seatCount).fill(0);
+    this.seatFartStartAt = Array<number>(this.seatCount).fill(-10);
+    this.seatLastFartAt = Array<number>(this.seatCount).fill(-10);
+    this.seatFartSeconds = Array<number>(this.seatCount).fill(0);
+    this.seatBrakeSeconds = Array<number>(this.seatCount).fill(0);
+    this.seatBlameScore = Array<number>(this.seatCount).fill(0);
+    this.seatSyncTriggers = Array<number>(this.seatCount).fill(0);
+
+    const courseEntry = getCourseCatalogEntry(cfg.levelId ?? ORIGINAL_COURSE_ID);
+    this.levelId = isCourseId(courseEntry.levelId) ? courseEntry.levelId : "original";
+    this.courseName = courseEntry.name;
+    this.mutators = sanitizeMutators(cfg.mutators ?? DEFAULT_MUTATORS);
+    this.cosmetics = cfg.cosmetics ?? DEFAULT_COSMETICS;
+    this.fartTrailColors = getFartTrailColors(this.cosmetics.fartTrail);
+
     this.soloScheme = cfg.soloScheme;
     this.localPlayerId = cfg.localPlayerId;
     this.localNickname = cfg.localNickname;
@@ -162,10 +234,13 @@ export class GameEngine {
     this.renderer.toneMappingExposure = 1.08;
     this.container.appendChild(this.renderer.domElement);
 
-    // Scene & Vibrant Cartoon Sky
+    // Scene & Sky/Theme
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color("#6bd0ff");
-    this.scene.fog = new THREE.Fog("#87dcff", 78, 195);
+    this.scene.background = new THREE.Color(this.mutators.slipperyIce ? "#9ae6ff" : "#6bd0ff");
+    this.scene.fog = new THREE.Fog(this.mutators.slipperyIce ? "#c7f2ff" : "#87dcff", 78, 195);
+    if (courseEntry.visualTheme && !this.mutators.slipperyIce) {
+      applyLevelVisualTheme(this.scene, courseEntry.visualTheme);
+    }
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(52, 1, 0.5, 320);
@@ -190,34 +265,76 @@ export class GameEngine {
     sun.shadow.bias = -0.0005;
     this.scene.add(sun);
 
-    // Build World, Raft, and Particles
-    this.levelId = isCourseId(cfg.levelId) ? cfg.levelId : "original";
-    const level = getCourseLevelById(this.levelId);
-    this.layout = prepareLayoutForUpgrades(cfg.layout ?? level?.buildLayout() ?? buildCourseLayout(), level?.optionalUpgrades);
-    if (level) applyLevelVisualTheme(this.scene, level.visualTheme);
-    this.trackRig = buildTrackScene(this.scene, this.layout, level?.visualTheme);
-    if (level?.optionalUpgrades) this.upgradeRuntime = createLevelUpgradeRuntime(this.scene, this.layout, level.optionalUpgrades, level.visualTheme);
-    this.raftRig = buildRaftRig(this.seatCount);
+    // Build Course Layout (Base -> Optional Upgrades -> Optional Reverse Mutator)
+    let builtLayout: CourseLayout = cfg.layout ?? courseEntry.buildBaseLayout();
+    const useCourseUpgrades = this.mutators.courseUpgrades && Boolean(courseEntry.optionalUpgrades);
+    if (useCourseUpgrades) {
+      builtLayout = prepareLayoutForUpgrades(builtLayout, courseEntry.optionalUpgrades);
+    }
+    // Keep unreversed reference so optional upgrade props (bumpers/logs/buoys) stay on their exact designed banks in Reverse Mode!
+    const upgradeRefLayout = builtLayout;
+    if (this.mutators.reverseCourse) {
+      builtLayout = reverseCourseLayout(builtLayout);
+    }
+    this.layout = builtLayout;
+
+    // Build 3D World, Optional Upgrade Props, Pickups, Ghost, Rival & Raft
+    this.trackRig = buildTrackScene(this.scene, this.layout, courseEntry.visualTheme);
+    if (useCourseUpgrades) {
+      this.upgradeRuntime = createLevelUpgradeRuntime(
+        this.scene,
+        upgradeRefLayout,
+        courseEntry.optionalUpgrades,
+        courseEntry.visualTheme
+      );
+    }
+    this.chiliManager = createChiliPickupManager(this.scene, this.layout, this.mutators.spicyPickups, upgradeRefLayout, useCourseUpgrades ? courseEntry.optionalUpgrades : undefined);
+    this.ghostRaft = createGhostRaftController(this.scene, cfg.topGhostPath);
+    this.rivalRaft = createRivalRaftController(this.scene, this.layout, this.mutators.rivalRaft);
+
+    this.raftRig = buildRaftRig(this.seatCount, this.cosmetics);
     this.scene.add(this.raftRig.root);
     this.refreshOccupiedSeats();
     this.particles = new ParticleSystem(this.scene);
 
     // Spawn at Start Lagoon
     this.respawnAtCheckpoint(0, false);
+    if (this.mutators.reverseCourse) {
+      this.showBanner("REVERSE MODE! RACE BACK TO START!", "countdown", 3.2);
+    } else if (this.mutators.ironman) {
+      this.showBanner("IRONMAN MODE: ONE POP = FULL RESET!", "danger", 3.0);
+    } else {
+      this.showBanner(`${this.courseName.toUpperCase()} — CROSS START!`, "info", 2.8);
+    }
 
     // Input Listeners
     this.handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select")
-          || (e.code === "Space" && target.closest("button, a, summary")))) return;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest("input, textarea, select") ||
+          (e.code === "Space" && target.closest("button, a, summary")))
+      ) {
+        return;
+      }
       this.sound.unlock();
       const code = e.code;
       if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(code)) {
         e.preventDefault();
       }
       this.keys.add(code);
+
       if (code === "KeyR" && !e.repeat && (this.mode === "solo" || this.isHost)) {
         this.resetFullRun();
+      }
+
+      // Quick Callout hotkeys 1-4 in Co-op mode (Smart Solo also uses 1-4 for fun!)
+      if (!e.repeat && (this.mode === "coop" || this.soloScheme === "smart")) {
+        if (code === "Digit1") this.triggerLocalCallout("brake");
+        else if (code === "Digit2") this.triggerLocalCallout("left");
+        else if (code === "Digit3") this.triggerLocalCallout("right");
+        else if (code === "Digit4") this.triggerLocalCallout("sorry");
       }
     };
     this.handleKeyUp = (e: KeyboardEvent) => {
@@ -249,9 +366,36 @@ export class GameEngine {
     this.resizeObserver = new ResizeObserver(this.resizeRenderer);
     this.resizeObserver.observe(this.container);
 
-    // Start Loop
     this.lastFrameMs = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  public setTopGhostPath(path: GhostSample[] | null): void {
+    this.ghostRaft.setPath(path);
+  }
+
+  public triggerLocalCallout(calloutId: CalloutId): void {
+    const opt = CALLOUT_OPTIONS.find((c) => c.id === calloutId);
+    if (!opt) return;
+    const seat = this.mode === "solo" ? 0 : this.localSeatIndex;
+    if (!this.canCallout(seat)) return;
+    this.raftRig.showCallout(seat, opt.bubbleText, opt.bgHex, 2.2);
+    this.sound.playCallout(calloutId);
+    if (this.mode === "coop") {
+      this.webrtc?.broadcast({
+        type: "event",
+        event: "callout",
+        seatIndex: seat,
+        calloutId
+      });
+    }
+  }
+
+  private canCallout(seat: number): boolean {
+    const now = performance.now();
+    if (now - (this.calloutTimes.get(seat) ?? -1000) < 650) return false;
+    this.calloutTimes.set(seat, now);
+    return true;
   }
 
   private resizeRenderer = (): void => {
@@ -345,17 +489,32 @@ export class GameEngine {
         });
       }
     } else if (packet.type === "snapshot") {
-      if (!this.isHost && sender.isHost && packet.seatFarting?.length === this.seatCount &&
-          packet.seatBraking?.length === this.seatCount && packet.seatPressure?.length === this.seatCount) {
+      if (
+        !this.isHost &&
+        sender.isHost &&
+        packet.seatFarting?.length === this.seatCount &&
+        packet.seatBraking?.length === this.seatCount &&
+        packet.seatPressure?.length === this.seatCount
+      ) {
         this.applyRemoteSnapshot(packet);
       }
-    } else if (packet.type === "event" && !this.isHost && sender.isHost) {
-      this.applyRemoteEvent(packet);
+    } else if (packet.type === "event") {
+      // Allow any room member to display a quick callout bubble above their own bear
+      if (packet.event === "callout" && packet.calloutId && sender.seatIndex === packet.seatIndex) {
+        const opt = CALLOUT_OPTIONS.find((c) => c.id === packet.calloutId);
+        if (opt && this.canCallout(sender.seatIndex)) {
+          this.raftRig.showCallout(sender.seatIndex, opt.bubbleText, opt.bgHex, 2.2);
+          this.sound.playCallout(opt.id);
+        }
+        return;
+      }
+      if (!this.isHost && sender.isHost) {
+        this.applyRemoteEvent(packet);
+      }
     }
   }
 
   private applyRemoteSnapshot(s: WorldSnapshotPacket): void {
-    // Smooth interpolation toward host authoritative raft state
     this.rx = THREE.MathUtils.lerp(this.rx, s.x, 0.45);
     this.rz = THREE.MathUtils.lerp(this.rz, s.z, 0.45);
     this.vx = s.vx;
@@ -366,12 +525,19 @@ export class GameEngine {
     this.runActive = s.runActive;
     this.checkpointIndex = s.checkpointIndex;
     const sampleIndex = s.trackSampleIndex;
-    this.nearestSampleIdx = sampleIndex !== undefined && Number.isInteger(sampleIndex) &&
-      sampleIndex >= 0 && sampleIndex < this.layout.samples.length
-      ? sampleIndex
-      : findNearestTrackSample(this.layout.samples, s.x, s.z, this.nearestSampleIdx).sample.index;
+    this.nearestSampleIdx =
+      sampleIndex !== undefined &&
+      Number.isInteger(sampleIndex) &&
+      sampleIndex >= 0 &&
+      sampleIndex < this.layout.samples.length
+        ? sampleIndex
+        : findNearestTrackSample(this.layout.samples, s.x, s.z, this.nearestSampleIdx).sample.index;
     this.popsCount = s.popsCount;
     this.popTimer = s.popTimer;
+    this.spicyTimer = s.spicyTimer ?? 0;
+    this.syncComboCount = s.syncComboCount ?? this.syncComboCount;
+    this.chilisGrabbed = s.chilisGrabbed ?? this.chilisGrabbed;
+    if (s.pickupCooldowns) this.chiliManager.applyCooldowns(s.pickupCooldowns);
     this.worldTime = s.worldTime;
     this.seatFarting = [...s.seatFarting];
     this.seatBraking = [...s.seatBraking];
@@ -382,8 +548,16 @@ export class GameEngine {
       typeof b.active === "boolean" && typeof b.locked === "boolean")) {
       this.seatBoost = s.seatBoost.map(b => ({ ...b }));
     }
+    if (s.rivalX !== undefined && s.rivalZ !== undefined && s.rivalAngle !== undefined) {
+      this.rivalRaft.applyRemote(s.rivalX, s.rivalZ, s.rivalAngle);
+    }
     const restarted = this.finished && !s.finished && s.elapsedMs < 500 && s.checkpointIndex === 0;
-    if (restarted) this.onRunReset();
+    if (restarted) {
+      this.chiliManager.resetAll();
+      this.syncComboCount = 0; this.chilisGrabbed = 0;
+      this.onRunReset();
+    }
+    if (s.finished && !this.finished) { this.applyRemoteEvent({type:"event",event:"finish",timeMs:s.elapsedMs,medal:s.medal,awards:s.awards}); }
     this.finished = s.finished || (this.finished && !restarted);
     this.raftRig.root.visible = this.popTimer <= 0;
     this.trackRig.setCheckpointActivated(this.checkpointIndex);
@@ -392,11 +566,27 @@ export class GameEngine {
   private applyRemoteEvent(ev: GameEventPacket): void {
     if (ev.event === "fart" && isRaftSeat(ev.seatIndex)) {
       this.triggerBearFartVisuals(ev.seatIndex, ev.variant, isFartStrength(ev.fartStrength) ? ev.fartStrength : undefined);
+    } else if (ev.event === "chili") {
+      if (!this.mutators.spicyPickups) return;
+      if (typeof ev.chiliId === "number") this.chiliManager.collectById(ev.chiliId);
+      this.spicyTimer = 3.6;
+      this.sound.playChiliPickup();
+      this.particles.spawnChiliBurst(ev.x ?? this.rx, ev.z ?? this.rz);
+      this.showBanner("SPICY TURBO FART! 3.6s!", "countdown", 1.8);
+    } else if (ev.event === "sync") {
+      this.syncComboCount = Math.max(this.syncComboCount, ev.comboCount ?? 0);
+      this.sound.playSyncBoost();
+      this.particles.spawnSyncShockwave(ev.x ?? this.rx, ev.z ?? this.rz);
+      this.showBanner(`SYNC BOOST x${this.syncComboCount}!`, "countdown", 1.4);
     } else if (ev.event === "pop") {
       this.sound.playRaftPop();
       this.particles.spawnPopExplosion(ev.x ?? this.rx, ev.z ?? this.rz);
       this.cameraShake = 0.85;
-      this.showBanner("POPPED! Respawning...", "danger", 1.3);
+      this.showBanner(
+        this.mutators.ironman ? "IRONMAN POP! BACK TO START!" : "POPPED! Respawning...",
+        "danger",
+        1.4
+      );
     } else if (ev.event === "checkpoint") {
       this.sound.playCheckpoint();
       const idx = ev.checkpointIndex ?? this.checkpointIndex;
@@ -404,20 +594,32 @@ export class GameEngine {
       const cp = this.layout.checkpoints[idx];
       this.showBanner(`CHECKPOINT ${idx}/${this.layout.checkpoints.length - 1}: ${cp?.label ?? ""}`, "success", 2.2);
     } else if (ev.event === "finish") {
+      if (this.finished) return;
       this.finished = true;
       this.sound.playVictoryFanfare();
       this.particles.spawnVictoryConfetti(this.rx, this.rz);
-      this.showBanner("FINISH! AMAZING RUN!", "success", 4.0);
+      this.showBanner("FINISH! SQUAD VICTORY!", "success", 4.0);
+      const finalMs = Math.round(ev.timeMs ?? this.elapsedMs);
       this.onRunFinished({
-        timeMs: ev.timeMs ?? this.elapsedMs,
+        levelId: this.levelId,
+        courseName: this.courseName,
+        timeMs: finalMs,
         popsCount: this.popsCount,
         mode: this.mode,
-        levelId: this.levelId,
+        mutators: this.mutators,
         teamNames: this.getActiveTeamNames(),
-        playerCount: Math.max(1, this.roomPlayers.length)
+        playerCount: Math.max(1, this.roomPlayers.length),
+        medal: ev.medal ?? computeRunMedal(this.levelId, finalMs, this.popsCount),
+        awards: ev.awards ?? [],
+        syncCombos: this.syncComboCount,
+        chilisGrabbed: this.chilisGrabbed
       });
     } else if (ev.event === "reset") {
       this.finished = false;
+      this.syncComboCount = 0; this.chilisGrabbed = 0; this.spicyTimer = 0;
+      this.trackRig.setCheckpointActivated(0);
+      this.chiliManager.resetAll();
+      this.rivalRaft.reset();
       this.onRunReset();
       this.showBanner("RUN RESTARTED!", "info", 1.8);
     }
@@ -432,8 +634,29 @@ export class GameEngine {
     this.checkpointIndex = 0;
     this.popsCount = 0;
     this.popTimer = 0;
+    this.spicyTimer = 0;
+    this.syncComboCount = 0;
+    this.syncCooldown = 0;
+    this.chilisGrabbed = 0;
+    this.finishDetails = null;
+    this.recordedGhost = [];
+    this.ghostSampleAccum = 0;
+    this.ghostSampleInterval = 0.5;
+    this.prevSeatFarting.fill(false);
+    this.trackRig.setCheckpointActivated(0);
     this.seatPressure.fill(1);
     this.seatBoost = Array.from({ length: this.seatCount }, freshBoost);
+    this.seatFartSeconds.fill(0);
+    this.seatBrakeSeconds.fill(0);
+    this.seatBlameScore.fill(0);
+    this.seatSyncTriggers.fill(0);
+    this.seatFartStartAt.fill(-10);
+    this.seatLastFartAt.fill(-10);
+    this.chiliManager.resetAll();
+    this.rivalRaft.reset();
+    this.seatFartCooldown.fill(0);
+    this.seatFarting.fill(false);
+    this.seatBraking.fill(false);
     this.respawnAtCheckpoint(0, false);
     this.showBanner("CROSS START TO BEGIN!", "info", 2.5);
     if (this.mode === "coop" && this.isHost) {
@@ -453,7 +676,6 @@ export class GameEngine {
     this.rz = cp.z;
     this.vx = 0;
     this.vz = 0;
-    // Align raft so Seat 0 (South) faces opposite track tangent (ready to blast forward!)
     this.raftAngle = Math.atan2(-cp.tx, -cp.tz);
     this.angularVel = 0;
     this.nearestSampleIdx = cp.sampleIndex;
@@ -472,15 +694,33 @@ export class GameEngine {
     this.popsCount += 1;
     this.popTimer = 1.28;
     this.seatBoost = this.seatBoost.map(b => ({ ...b, active: false }));
+    this.spicyTimer = 0;
     this.vx = 0;
     this.vz = 0;
     this.angularVel = 0;
     this.raftRig.root.visible = false;
     this.cameraShake = 0.95;
 
+    // Blame Tracker: credit anyone who fired thrust within 0.65s of the pop!
+    for (let s = 0; s < this.seatCount; s++) {
+      if (this.worldTime - this.seatLastFartAt[s] <= 0.65) {
+        this.seatBlameScore[s] += 1;
+      }
+    }
+
+    // Ironman Chaos Mutator: reset checkpoint back to Start Lagoon!
+    if (this.mutators.ironman) {
+      this.checkpointIndex = 0;
+      this.trackRig.setCheckpointActivated(0);
+    }
+
     this.sound.playRaftPop();
     this.particles.spawnPopExplosion(this.rx, this.rz);
-    this.showBanner(`POPPED BY ${reason}!`, "danger", 1.3);
+    this.showBanner(
+      this.mutators.ironman ? `IRONMAN POP (${reason})! BACK TO START!` : `POPPED BY ${reason}!`,
+      "danger",
+      1.4
+    );
 
     if (this.mode === "coop" && this.isHost) {
       this.webrtc?.broadcast({ type: "event", event: "pop", x: this.rx, z: this.rz });
@@ -494,13 +734,31 @@ export class GameEngine {
     const outX = ox * cosA + oz * sinA;
     const outZ = -ox * sinA + oz * cosA;
 
+    const isSpicy = this.spicyTimer > 0;
+    const palette = isSpicy ? SPICY_FLAME_COLORS : this.fartTrailColors;
     const nozzle = new THREE.Vector3();
     this.raftRig.getBearNozzleWorldPos(seatIndex, nozzle);
-    this.particles.spawnFartCloud(nozzle.x, Math.max(0.42, nozzle.y), nozzle.z, outX, outZ, 4);
-    this.particles.spawnRipple(nozzle.x + outX * 0.4, nozzle.z + outZ * 0.4, 0.45, 2.2, 0.65);
+    this.particles.spawnFartCloud(
+      nozzle.x,
+      Math.max(0.42, nozzle.y),
+      nozzle.z,
+      outX,
+      outZ,
+      isSpicy ? 6 : 4,
+      palette,
+      isSpicy ? 1.28 : 1.0
+    );
+    this.particles.spawnRipple(
+      nozzle.x + outX * 0.4,
+      nozzle.z + outZ * 0.4,
+      0.45,
+      isSpicy ? 2.8 : 2.2,
+      0.65,
+      isSpicy ? 0xff7b00 : 0xffffff
+    );
 
     const boosting = this.seatBoost[this.mode === "solo" ? 0 : seatIndex]?.active ?? false;
-    this.cameraShake = Math.max(this.cameraShake, boosting ? 0.20 : 0.14);
+    this.cameraShake = Math.max(this.cameraShake, isSpicy ? 0.22 : boosting ? 0.20 : 0.14);
     const strength = forcedStrength ?? fartStrengthForSpeed(Math.hypot(this.vx, this.vz), boosting);
     return this.sound.playFart(seatIndex, strength, forcedVariant);
   }
@@ -519,13 +777,26 @@ export class GameEngine {
     return this.roomPlayers.map((p) => p.nickname);
   }
 
+  private buildTelemetry(): SeatTelemetry[] {
+    return Array.from({ length: this.seatCount }, (_, i) => ({
+      seatIndex: i,
+      name: this.getSeatName(i),
+      isHuman: this.mode === "solo" ? i === 0 : this.roomPlayers.some((p) => p.seatIndex === i),
+      fartSeconds: this.seatFartSeconds[i],
+      brakeSeconds: this.seatBrakeSeconds[i],
+      blameScore: this.seatBlameScore[i],
+      syncTriggers: this.seatSyncTriggers[i],
+      chilisGrabbed: this.chilisGrabbed
+    }));
+  }
+
   private readCoopInput() {
     return {
       thrust: this.keys.has("Space") || this.keys.has("KeyW") || this.keys.has("ArrowUp") ||
         this.mouseFartPointer !== null || this.touchAction.thrust,
       boost: this.keys.has("KeyB") || this.touchAction.boost,
-      brake: this.keys.has("KeyS") || this.keys.has("ArrowDown") ||
-        this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake,
+      brake: !this.mutators.noBrake && (this.keys.has("KeyS") || this.keys.has("ArrowDown") ||
+        this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake),
       turn: Math.sign(Number(this.keys.has("KeyA") || this.keys.has("ArrowLeft")) -
         Number(this.keys.has("KeyD") || this.keys.has("ArrowRight")) + this.touchAction.turn)
     };
@@ -556,7 +827,9 @@ export class GameEngine {
       const down = this.keys.has("KeyS") || this.keys.has("ArrowDown") || this.touchAction.vertical < 0;
       const left = this.keys.has("KeyA") || this.keys.has("ArrowLeft") || this.touchAction.horizontal < 0;
       const right = this.keys.has("KeyD") || this.keys.has("ArrowRight") || this.touchAction.horizontal > 0;
-      const brakeKey = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake;
+      const brakeKey =
+        !this.mutators.noBrake &&
+        (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake);
       const spin = Math.sign(Number(this.keys.has("KeyQ")) - Number(this.keys.has("KeyE")) + this.touchAction.turn);
       const boostRequested = this.keys.has("KeyB") || this.touchAction.boost;
       this.seatBoost[0] = stepBoost(this.seatBoost[0], boostRequested, !brakeKey && !this.finished, dt);
@@ -564,7 +837,6 @@ export class GameEngine {
       const megaBoost = this.keys.has("Space") || this.touchAction.thrust || (boost && !up && !down && !left && !right);
 
       if (this.soloScheme === "smart") {
-        // Desired thrust direction relative to camera forward & right!
         const camFx = this.camForward.x;
         const camFz = this.camForward.y;
         const camRx = -camFz;
@@ -595,7 +867,6 @@ export class GameEngine {
           desZ /= mag;
           const cosA = Math.cos(this.raftAngle);
           const sinA = Math.sin(this.raftAngle);
-          // Fire any bear whose thrust vector aligns positively with desired direction!
           for (let s = 0; s < this.seatCount; s++) {
             const { x: ox, y: oz } = this.raftRig.bears[s].outwardLocal;
             const thrustX = -(ox * cosA + oz * sinA);
@@ -606,9 +877,7 @@ export class GameEngine {
             }
           }
         }
-
       } else {
-        // 4-Bear Direct Chaos Mode: each key fires a specific bear seat directly!
         farting[0] = up || this.keys.has("Digit1") || megaBoost;
         farting[1] = right || this.keys.has("Digit2");
         farting[2] = down || this.keys.has("Digit3");
@@ -631,7 +900,6 @@ export class GameEngine {
       return { farting: this.seatFarting, braking: this.seatBraking, leans, boosts };
     }
 
-    // Host combines own seat + remote seats
     const now = performance.now();
     for (let s = 0; s < this.seatCount; s++) {
       let boostRequested = false;
@@ -644,7 +912,7 @@ export class GameEngine {
         const rem = this.roomPlayers.some((player) => player.seatIndex === s) ? this.remoteInputs.get(s) : undefined;
         if (rem && now - rem.updatedAt < 1200) {
           farting[s] = rem.farting;
-          braking[s] = rem.braking;
+          braking[s] = !this.mutators.noBrake && rem.braking;
           leans[s] = rem.lean;
           boostRequested = rem.boost;
         }
@@ -658,13 +926,14 @@ export class GameEngine {
 
   private stepHostSimulation(dt: number): void {
     this.worldTime += dt;
+    if (this.spicyTimer > 0) this.spicyTimer = Math.max(0, this.spicyTimer - dt);
+    if (this.syncCooldown > 0) this.syncCooldown = Math.max(0, this.syncCooldown - dt);
 
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
       if (this.bannerTimer <= 0) this.bannerText = null;
     }
 
-    // Handle Pop Respawn Delay
     if (this.popTimer > 0) {
       this.popTimer -= dt;
       if (this.popTimer <= 0) {
@@ -676,6 +945,20 @@ export class GameEngine {
 
     if (this.runActive && !this.finished) {
       this.elapsedMs += dt * 1000;
+      this.ghostSampleAccum += dt;
+      if (this.ghostSampleAccum >= this.ghostSampleInterval) {
+        this.ghostSampleAccum = 0;
+        if (this.recordedGhost.length >= 149) {
+          this.recordedGhost = this.recordedGhost.filter((_, i) => i % 2 === 0);
+          this.ghostSampleInterval *= 2;
+        }
+        this.recordedGhost.push({
+          t: Math.round((this.elapsedMs / 1000) * 100) / 100,
+          x: Math.round(this.rx * 100) / 100,
+          z: Math.round(this.rz * 100) / 100,
+          a: Math.round(this.raftAngle * 100) / 100
+        });
+      }
     }
 
     const { farting, braking, leans, boosts } = this.computeLocalAndSeatInputs(dt);
@@ -684,34 +967,55 @@ export class GameEngine {
 
     let activeBrakeCount = 0;
     let totalLean = 0;
+    let thrustSumX = 0;
+    let thrustSumZ = 0;
+    const isSpicy = this.spicyTimer > 0;
+    const recentIgnitionSeats: number[] = [];
 
     for (let s = 0; s < this.seatCount; s++) {
       this.seatFartCooldown[s] = Math.max(0, this.seatFartCooldown[s] - dt);
       const wantsFart = farting[s] && (boosts[s] || this.seatPressure[s] > 0.06);
 
+      // Detect rising edge of fart for Sync-Fart Combo!
+      if (wantsFart && !this.prevSeatFarting[s]) {
+        this.seatFartStartAt[s] = this.worldTime;
+      }
+      this.prevSeatFarting[s] = wantsFart;
+
       this.seatFarting[s] = wantsFart;
       this.seatBraking[s] = braking[s];
-      if (braking[s]) activeBrakeCount++;
+      if (braking[s]) {
+        activeBrakeCount++;
+        if (this.runActive && !this.finished) this.seatBrakeSeconds[s] += dt;
+      }
       totalLean += leans[s];
 
       if (wantsFart) {
-        // Consume gas pressure gently while holding, recharges fast on release!
-        this.seatPressure[s] = Math.max(0, this.seatPressure[s] - dt * 0.34);
+        if (this.runActive && !this.finished) {
+          this.seatFartSeconds[s] += dt;
+          this.seatLastFartAt[s] = this.worldTime;
+        }
+        if (this.worldTime - this.seatFartStartAt[s] <= 0.28) {
+          recentIgnitionSeats.push(s);
+        }
+
+        const drainRate = isSpicy ? 0.16 : 0.34;
+        this.seatPressure[s] = Math.max(0, this.seatPressure[s] - dt * drainRate);
 
         const { x: ox, y: oz } = this.raftRig.bears[s].outwardLocal;
         const outX = ox * cosA + oz * sinA;
         const outZ = -ox * sinA + oz * cosA;
 
-        // Newton's 3rd Law: Farting outward pushes the raft in OPPOSITE direction!
-        const thrustAcc = (this.mode === "solo" ? 13.8 : 16.5) * (boosts[s] ? 1.75 : 1);
+        const thrustAcc = (this.mode === "solo" ? 13.8 : 16.5) * (boosts[s] ? 1.75 : isSpicy ? 1.26 : 1);
         this.vx -= outX * thrustAcc * dt;
         this.vz -= outZ * thrustAcc * dt;
+        thrustSumX -= outX;
+        thrustSumZ -= outZ;
 
-        // Subtle organic spin wobble for comedic co-op feel
-        this.angularVel += (Math.sin(this.worldTime * 4.5 + s * 1.7) * 0.42) * dt;
+        this.angularVel += Math.sin(this.worldTime * 4.5 + s * 1.7) * 0.42 * dt;
 
         if (this.seatFartCooldown[s] <= 0) {
-          this.seatFartCooldown[s] = 0.24;
+          this.seatFartCooldown[s] = isSpicy ? 0.18 : 0.24;
           const fartStrength = fartStrengthForSpeed(Math.hypot(this.vx, this.vz), boosts[s]);
           const variant = this.triggerBearFartVisuals(s, undefined, fartStrength);
           if (this.mode === "coop" && this.isHost) {
@@ -723,7 +1027,34 @@ export class GameEngine {
       }
     }
 
-    // Lean / Spin Torque
+    // Sync-Fart Combo! (2+ players press thrust within 0.28s of each other)
+    if (this.mode === "coop" && this.mutators.syncCombo && this.runActive && recentIgnitionSeats.length >= 2 && this.syncCooldown <= 0 && !this.finished) {
+      const mag = Math.hypot(thrustSumX, thrustSumZ);
+      if (mag > 0.2) {
+        this.syncCooldown = 1.6;
+        this.syncComboCount += 1;
+        for (const s of recentIgnitionSeats) {
+          this.seatSyncTriggers[s] += 1;
+          this.seatFartStartAt[s] = -10;
+        }
+        this.vx += (thrustSumX / mag) * 3.6;
+        this.vz += (thrustSumZ / mag) * 3.6;
+        this.sound.playSyncBoost();
+        this.particles.spawnSyncShockwave(this.rx, this.rz);
+        this.cameraShake = Math.max(this.cameraShake, 0.26);
+        this.showBanner(`SYNC BOOST x${this.syncComboCount}!`, "countdown", 1.4);
+        if (this.isHost) {
+          this.webrtc?.broadcast({
+            type: "event",
+            event: "sync",
+            comboCount: this.syncComboCount,
+            x: this.rx,
+            z: this.rz
+          });
+        }
+      }
+    }
+
     if (Math.abs(totalLean) > 0.05) {
       this.angularVel += totalLean * 2.6 * dt;
     }
@@ -742,31 +1073,66 @@ export class GameEngine {
       if (result.poppedReason) { this.triggerPop(result.poppedReason); return; }
     }
 
-    // Water Drag & Braking
-    const linearDrag = activeBrakeCount > 0 ? 4.4 : 1.55;
+    // Rival Bot Raft Mutator (non-lethal physical bumping!)
+    if (this.mutators.rivalRaft && !this.finished) {
+      const pState = { rx: this.rx, rz: this.rz, vx: this.vx, vz: this.vz };
+      const bumpedRival = this.rivalRaft.stepHost(dt, this.worldTime, this.runActive, pState);
+      this.rx = pState.rx;
+      this.rz = pState.rz;
+      this.vx = pState.vx;
+      this.vz = pState.vz;
+      if (bumpedRival) {
+        this.sound.playBumperBoing();
+        this.cameraShake = Math.max(this.cameraShake, 0.25);
+      }
+    }
+
+    // Water Drag & Braking (modified by Slippery Ice Mutator!)
+    const baseLinearDrag = this.mutators.slipperyIce ? 0.78 : 1.55;
+    const brakeLinearDrag = this.mutators.slipperyIce ? 2.4 : 4.4;
+    const linearDrag = activeBrakeCount > 0 ? brakeLinearDrag : baseLinearDrag;
     const damp = Math.exp(-linearDrag * dt);
     this.vx *= damp;
     this.vz *= damp;
-    this.angularVel *= Math.exp(-3.4 * dt);
+    this.angularVel *= Math.exp(-(this.mutators.slipperyIce ? 1.9 : 3.4) * dt);
 
-    // Cap top speed so obstacles stay fair & readable
     const speed = Math.hypot(this.vx, this.vz);
-    const maxSpeed = boosts.some(Boolean) ? 23 : 16.5;
+    const maxSpeed = boosts.some(Boolean) ? 23 : isSpicy ? 19.5 : 16.5;
     if (speed > maxSpeed) {
       this.vx = (this.vx / speed) * maxSpeed;
       this.vz = (this.vz / speed) * maxSpeed;
     }
 
-    // Integrate Position & Rotation
     this.rx += this.vx * dt;
     this.rz += this.vz * dt;
     this.raftAngle += this.angularVel * dt;
+
+    // Spicy Chili Pickups Check
+    const grabbedChili = this.chiliManager.update(this.worldTime, dt, this.rx, this.rz, this.runActive && !this.finished);
+    if (grabbedChili !== null) {
+      this.spicyTimer = 3.6;
+      this.chilisGrabbed += 1;
+      this.seatPressure.fill(1);
+      this.sound.playChiliPickup();
+      this.particles.spawnChiliBurst(this.rx, this.rz);
+      this.cameraShake = Math.max(this.cameraShake, 0.24);
+      this.showBanner("SPICY TURBO FART! 3.6s!", "countdown", 1.8);
+      if (this.mode === "coop" && this.isHost) {
+        this.webrtc?.broadcast({
+          type: "event",
+          event: "chili",
+          chiliId: grabbedChili,
+          x: this.rx,
+          z: this.rz
+        });
+      }
+    }
 
     // Gentle water trail ripples
     this.rippleAccum += dt * (1 + speed * 0.35);
     if (this.rippleAccum > 0.32) {
       this.rippleAccum = 0;
-      this.particles.spawnRipple(this.rx, this.rz, 1.45, 3.1, 0.85);
+      this.particles.spawnRipple(this.rx, this.rz, 1.45, 3.1, 0.85, isSpicy ? 0xff7b00 : 0xffffff);
     }
 
     // Track Localization & Collision Checks
@@ -776,6 +1142,7 @@ export class GameEngine {
     // Start Timer when crossing START archway
     if (!this.runActive && !this.finished && loc.sample.index >= this.layout.startLineIndex) {
       this.runActive = true;
+      this.recordedGhost = [{ t: 0, x: Math.round(this.rx * 100) / 100, z: Math.round(this.rz * 100) / 100, a: Math.round(this.raftAngle * 100) / 100 }];
       this.sound.playCountdown(true);
       this.showBanner("GO! TOOT TO THE FINISH!", "countdown", 1.8);
     }
@@ -795,22 +1162,49 @@ export class GameEngine {
     }
 
     // Finish Line check
-    if (!this.finished && loc.sample.index >= this.layout.finishLineIndex) {
+    if (!this.finished && this.runActive && this.checkpointIndex === this.layout.checkpoints.length - 1 && loc.sample.index >= this.layout.finishLineIndex) {
       this.finished = true;
       this.runActive = false;
       this.sound.playVictoryFanfare();
       this.particles.spawnVictoryConfetti(this.rx, this.rz);
       this.showBanner("FINISH! SQUAD VICTORY!", "success", 5.0);
+
+      const finalTimeMs = Math.round(this.elapsedMs);
+      const medal = computeRunMedal(this.levelId, finalTimeMs, this.popsCount);
+      const awards = computeComedyAwards(this.buildTelemetry(), this.popsCount, this.syncComboCount, this.chilisGrabbed);
+      this.finishDetails = {medal, awards};
+      const finalT = Math.round(finalTimeMs/10)/100;
+      if (this.recordedGhost.at(-1)?.t === finalT) this.recordedGhost.pop();
+      this.recordedGhost.push({
+        t: Math.round((finalTimeMs / 1000) * 100) / 100,
+        x: Math.round(this.rx * 100) / 100,
+        z: Math.round(this.rz * 100) / 100,
+        a: Math.round(this.raftAngle * 100) / 100
+      });
+
       if (this.mode === "coop" && this.isHost) {
-        this.webrtc?.broadcast({ type: "event", event: "finish", timeMs: this.elapsedMs });
+        this.webrtc?.broadcast({
+          type: "event",
+          event: "finish",
+          timeMs: finalTimeMs,
+          medal,
+          awards
+        });
       }
       this.onRunFinished({
-        timeMs: Math.round(this.elapsedMs),
+        levelId: this.levelId,
+        courseName: this.courseName,
+        timeMs: finalTimeMs,
         popsCount: this.popsCount,
         mode: this.mode,
-        levelId: this.levelId,
+        mutators: this.mutators,
         teamNames: this.getActiveTeamNames(),
-        playerCount: this.mode === "solo" ? 1 : Math.max(1, this.roomPlayers.length)
+        playerCount: this.mode === "solo" ? 1 : Math.max(1, this.roomPlayers.length),
+        medal,
+        awards,
+        syncCombos: this.syncComboCount,
+        chilisGrabbed: this.chilisGrabbed,
+        ghostPath: this.recordedGhost
       });
     }
 
@@ -821,7 +1215,6 @@ export class GameEngine {
         this.triggerPop("SPIKED WALL");
         return;
       } else {
-        // Soft bounce inside Start & Finish lagoons
         const sign = Math.sign(loc.lateral) || 1;
         const clampedLat = sign * (safeWallLimit - RAFT_RADIUS);
         const corr = clampedLat - loc.lateral;
@@ -835,10 +1228,16 @@ export class GameEngine {
       }
     }
 
-    // Keep raft inside Start/Finish end-caps
+    // Vector-agnostic Start end-cap (works in both Normal and Reverse Mode!)
     if (loc.sample.index === 0 && loc.along < -2.0) {
-      this.rz = Math.min(this.rz, this.layout.samples[0].z + 1.5);
-      this.vz = Math.min(0, this.vz);
+      const push = -2.0 - loc.along;
+      this.rx += loc.sample.tx * push;
+      this.rz += loc.sample.tz * push;
+      const vt = this.vx * loc.sample.tx + this.vz * loc.sample.tz;
+      if (vt < 0) {
+        this.vx -= vt * loc.sample.tx;
+        this.vz -= vt * loc.sample.tz;
+      }
     }
 
     if (this.finished) return;
@@ -847,7 +1246,6 @@ export class GameEngine {
     for (const b of this.layout.boulders) {
       const dist = Math.hypot(this.rx - b.x, this.rz - b.z);
       if (dist < RAFT_RADIUS + b.radius - 0.32) {
-        // Bounce off smooth boulders with splash!
         const nx = (this.rx - b.x) / (dist || 1);
         const nz = (this.rz - b.z) / (dist || 1);
         const overlap = RAFT_RADIUS + b.radius - 0.32 - dist;
@@ -870,7 +1268,6 @@ export class GameEngine {
       if (Math.abs(along) < RAFT_RADIUS + 0.55) {
         const lat = dx * g.nx + dz * g.nz;
         const open = getGateOpenFactor(g, this.worldTime);
-        // When open=1, doors swing ~80 degrees leaving wide central opening
         const clearGapHalf = open * (g.halfWidth * 0.88);
         if (Math.abs(lat) + RAFT_RADIUS - 0.32 > clearGapHalf) {
           this.triggerPop("SPIKED GATE");
@@ -905,10 +1302,8 @@ export class GameEngine {
   }
 
   private updateCamera(dt: number): void {
-    const sample = this.layout.samples[this.nearestSampleIdx] ?? this.layout.samples[0];
-    // Look smoothly ahead along the canal tangent so turns & gates are always clearly visible
     const aheadIdx = Math.min(this.layout.samples.length - 1, this.nearestSampleIdx + 4);
-    const ahead = this.layout.samples[aheadIdx];
+    const ahead = this.layout.samples[aheadIdx] ?? this.layout.samples[0];
     const desiredFwd = new THREE.Vector2(ahead.tx, ahead.tz).normalize();
     this.camForward.lerp(desiredFwd, Math.min(1, dt * 2.6)).normalize();
 
@@ -930,7 +1325,6 @@ export class GameEngine {
     this.camPos.lerp(targetPos, Math.min(1, dt * 5.5));
     this.camLook.lerp(targetLook, Math.min(1, dt * 6.5));
 
-    // Apply juicy camera shake on big farts, crusher slams & raft pops
     if (this.cameraShake > 0.005) {
       const sx = (Math.random() - 0.5) * this.cameraShake * 1.1;
       const sy = (Math.random() - 0.5) * this.cameraShake * 0.9;
@@ -941,7 +1335,6 @@ export class GameEngine {
     }
 
     this.camera.lookAt(this.camLook);
-    void sample;
   }
 
   private emitHudSnapshot(): void {
@@ -974,6 +1367,8 @@ export class GameEngine {
     });
 
     this.onHudUpdate({
+      levelId: this.levelId,
+      courseName: this.courseName,
       elapsedMs: this.elapsedMs,
       runActive: this.runActive,
       finished: this.finished,
@@ -985,6 +1380,9 @@ export class GameEngine {
       boosting: this.seatBoost[this.mode === "solo" ? 0 : this.localSeatIndex]?.active ?? false,
       boostLocked: this.seatBoost[this.mode === "solo" ? 0 : this.localSeatIndex]?.locked ?? false,
       progressPercent: progress,
+      spicyTimer: this.spicyTimer,
+      syncComboCount: this.syncComboCount,
+      mutators: this.mutators,
       bannerText: this.bannerText,
       bannerTone: this.bannerTone,
       seats
@@ -1018,6 +1416,14 @@ export class GameEngine {
             trackSampleIndex: this.nearestSampleIdx,
             popsCount: this.popsCount,
             popTimer: this.popTimer,
+            spicyTimer: this.spicyTimer,
+            syncComboCount: this.syncComboCount,
+            chilisGrabbed: this.chilisGrabbed,
+            pickupCooldowns: this.chiliManager.cooldowns(),
+            ...(this.finishDetails ?? {}),
+            rivalX: this.mutators.rivalRaft ? this.rivalRaft.x : undefined,
+            rivalZ: this.mutators.rivalRaft ? this.rivalRaft.z : undefined,
+            rivalAngle: this.mutators.rivalRaft ? this.rivalRaft.angle : undefined,
             worldTime: this.worldTime,
             seatFarting: [...this.seatFarting],
             seatBraking: [...this.seatBraking],
@@ -1029,19 +1435,29 @@ export class GameEngine {
         }
       }
     } else {
-      // Client mode: stream local inputs & smoothly advance local clock
       this.worldTime += dt;
+      if (this.spicyTimer > 0) this.spicyTimer = Math.max(0, this.spicyTimer - dt);
       this.computeLocalAndSeatInputs(dt);
+      this.chiliManager.update(this.worldTime, dt, this.rx, this.rz, false);
       if (this.bannerTimer > 0) {
         this.bannerTimer -= dt;
         if (this.bannerTimer <= 0) this.bannerText = null;
       }
     }
 
-    // Update 3D Raft Transform & Bear Animations + Nametags
+    // Update Ghost Raft (#1 recorded run playback!)
+    this.ghostRaft.update(this.elapsedMs / 1000, this.runActive && !this.finished);
+
+    // Update 3D Raft Transform, Hats, Callout Bubbles & Nametags
     this.raftRig.root.position.set(this.rx, 0, this.rz);
     this.raftRig.root.rotation.y = this.raftAngle;
-    this.raftRig.updateAnimations(this.worldTime, this.seatFarting, this.seatBraking, Math.hypot(this.vx, this.vz));
+    this.raftRig.updateAnimations(
+      this.worldTime,
+      dt,
+      this.seatFarting,
+      this.seatBraking,
+      Math.hypot(this.vx, this.vz)
+    );
 
     for (let i = 0; i < this.seatCount; i++) {
       if (!this.raftRig.bears[i].group.visible) continue;
@@ -1049,7 +1465,7 @@ export class GameEngine {
       this.raftRig.updateNametag(i, this.getSeatName(i), this.seatSpeaking[i], isLocal);
     }
 
-    // Update Obstacles & Particles
+    // Update Obstacles, Optional Upgrade Visuals & Particles
     this.trackRig.updateObstacles(
       this.worldTime,
       this.rx,
@@ -1069,7 +1485,6 @@ export class GameEngine {
     this.updateCamera(dt);
     this.renderer.render(this.scene, this.camera);
 
-    // Emit HUD updates at ~15Hz so React UI stays silky smooth
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.066) {
       this.hudEmitAccum = 0;
@@ -1096,8 +1511,8 @@ export class GameEngine {
     // Dispose GPU resources once per mesh/material/texture when changing courses.
     const resources = new Set<THREE.BufferGeometry | THREE.Material | THREE.Texture>();
     this.scene.traverse((object) => {
-      if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points) {
-        resources.add(object.geometry);
+      if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points || object instanceof THREE.Sprite) {
+        if (!(object instanceof THREE.Sprite)) resources.add(object.geometry);
         for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
           resources.add(material);
           for (const value of Object.values(material)) if (value instanceof THREE.Texture) resources.add(value);
@@ -1106,6 +1521,9 @@ export class GameEngine {
     });
     for (const resource of resources) resource.dispose();
     this.upgradeRuntime?.dispose();
+    this.chiliManager.dispose();
+    this.ghostRaft.dispose();
+    this.rivalRaft.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     if (this.renderer.domElement.parentNode === this.container) {

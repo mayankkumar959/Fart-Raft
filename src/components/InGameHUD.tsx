@@ -5,7 +5,6 @@ import {
   Mic,
   MicOff,
   Volume2,
-  VolumeX,
   RotateCcw,
   Home,
   Copy,
@@ -13,7 +12,7 @@ import {
   Flame,
   Flag,
   HelpCircle,
-  Gamepad2
+  Gamepad2, Settings, Zap
 } from "lucide-react";
 import { BEAR_SLOTS, formatRunTime } from "@/lib/types";
 import { TouchDriveControls } from "./TouchDriveControls";
@@ -46,6 +45,7 @@ interface InGameHUDProps {
 export function InGameHUD(props: InGameHUDProps) {
   const [showHelp, setShowHelp] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const { hud } = props;
   const crew = hud.seats.filter((seat) => props.mode === "solo" || seat.isHuman);
 
@@ -118,7 +118,7 @@ export function InGameHUD(props: InGameHUDProps) {
           )}
 
           <button
-            onClick={() => setShowHelp((s) => !s)}
+            onClick={() => { setShowSettings(false); setShowHelp((s) => !s); }}
             className="p-2 rounded-2xl bg-slate-900/80 hover:bg-slate-900 text-sky-300 border border-white/20 backdrop-blur-md transition"
             title="Controls"
             aria-expanded={showHelp}
@@ -163,6 +163,13 @@ export function InGameHUD(props: InGameHUDProps) {
             )}
 
           </div>
+          <div className={styles.boostMeter} data-boosting={hud.boosting}
+            role="meter" aria-label="Boost charge" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(100 * hud.boostCharge)}>
+            <Zap size={13} aria-hidden /> <span>BOOST</span>
+            <div className={styles.boostTrack}><div style={{ width: `${Math.round(100 * hud.boostCharge)}%` }} /></div>
+            <span>{Math.round(100 * hud.boostCharge)}%</span>
+            <span className={styles.boostKey}>B</span>
+          </div>
         </div>
 
         {/* Top-Right: Voice Chat & Audio Controls */}
@@ -189,11 +196,14 @@ export function InGameHUD(props: InGameHUDProps) {
           )}
 
           <button
-            onClick={props.onToggleSfx}
+            onClick={() => { setShowHelp(false); setShowSettings(s => !s); }}
+            aria-expanded={showSettings}
+            aria-controls="raft-game-settings"
             className="p-2.5 rounded-2xl bg-slate-900/80 hover:bg-slate-900 text-white border border-white/20 backdrop-blur-md transition"
-            title="Toggle Game SFX"
+            title="Game settings"
+            aria-label="Game settings"
           >
-            {props.sfxMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-lime-300" />}
+            <Settings className="w-4 h-4 text-lime-300" />
           </button>
         </div>
       </div>
@@ -214,14 +224,15 @@ export function InGameHUD(props: InGameHUDProps) {
           <div className="font-extrabold text-lime-300 mb-1.5 uppercase tracking-wider">Controls</div>
           <p className={styles.touchHelp}>
             {props.mode === "solo"
-              ? "Hold an arrow to move. Thrust pushes forward. Use the curved arrows to spin, or Brake to slow down."
-              : "Hold a turn button with one thumb and use Thrust or Brake with the other."}
+              ? "Left: steer or spin. Right: forward/back, thrust, brake and boost. Choose Gyro to steer by tilting your phone."
+              : "Left: steer with arrows or Gyro. Right: hold Thrust, Brake or Boost. Recenter Gyro while holding your phone comfortably."}
           </p>
           {props.mode === "solo" ? (
             <ul className={`${styles.keyboardHelp} space-y-1 text-slate-200`}>
               <li><b>WASD / Arrows:</b> {props.soloScheme === "smart" ? "Fart-steer in direction" : "Fire individual bears"}</li>
               <li><b>Space:</b> Forward boost</li>
               <li><b>Shift:</b> Water brake (dangles paws)</li>
+              <li><b>B:</b> Rechargeable boost</li>
               <li><b>Q / E:</b> Spin raft left / right</li>
               <li><b>R:</b> Restart course</li>
             </ul>
@@ -230,6 +241,7 @@ export function InGameHUD(props: InGameHUDProps) {
               <li><b>Space / W / Click:</b> FART THRUST (pushes opposite your bear!)</li>
               <li><b>S / Shift:</b> Water Brake</li>
               <li><b>A / D:</b> Lean / nudge raft spin</li>
+              <li><b>B:</b> Rechargeable boost</li>
               <li><b>V:</b> Mute / Unmute Voice Chat</li>
             </ul>
           )}
@@ -291,7 +303,10 @@ export function InGameHUD(props: InGameHUDProps) {
             );
           })}
         </div>
-        <TouchDriveControls mode={props.mode} onInput={props.onTouchControls} />
+        <TouchDriveControls mode={props.mode} onInput={props.onTouchControls}
+          settingsOpen={showSettings} onCloseSettings={() => setShowSettings(false)}
+          sfxMuted={props.sfxMuted} onToggleSfx={props.onToggleSfx}
+          boostCharge={hud.boostCharge} boosting={hud.boosting} boostLocked={hud.boostLocked} />
       </div>
     </div>
   );

@@ -137,11 +137,11 @@
   .touchHelp { display: block; }
 
   .touch {
-    display: flex;
+    display: grid;
     width: 100%;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 8px;
+    grid-template-columns: 1fr 1fr;
+    align-items: end;
+    gap: 6px 12px;
     touch-action: none;
     user-select: none;
     -webkit-touch-callout: none;
@@ -174,26 +174,23 @@
   .touch button[data-action="thrust"] { background: #c0f265; color: #15272d; }
   .touch button[data-action="thrust"][data-held="true"] { background: #e6ffa8; }
 
-  .leftControls,
-  .actionPad { flex: 0 0 auto; }
-  .actionPad { display: grid; gap: 6px; justify-items: end; }
+  .steeringMode { grid-column: 1 / -1; display: grid; justify-items: center; gap: 3px; }
+  .modePicker { display: flex; gap: 3px; pointer-events: auto; padding: 3px; background: #142640ed; border: 1px solid #ffffff63; border-radius: 12px; }
+  .touch .modePicker button { min-height: 44px; padding: 4px 10px; background: transparent; border: 1px solid transparent; border-radius: 9px; font-size: .76rem; }
+  .touch .modePicker button[aria-pressed="true"] { background: #c0f265; color: #15272d; border-color: #e6ffa8; }
+  .touch .modePicker button:disabled { opacity: .65; }
+  .tiltNotice { pointer-events: none; padding: 2px 8px; background: #142640ed; color: white; border-radius: 8px; font-size: .68rem; text-align: center; }
+  .leftControls, .actionPad { display: grid; gap: 5px; align-self: end; }
+  .leftControls { justify-items: start; }
+  .actionPad { justify-items: end; }
+  .turnPad, .spinPad, .mainActions { display: flex; gap: 5px; }
+  .turnPad button, .mainActions button { width: clamp(48px, 15vw, 76px); height: 54px; }
+  .spinPad button { width: clamp(44px, 13vw, 60px); height: 44px; }
+  .tiltMeter { display: flex; gap: 6px; align-items: center; color: white; background: #142640ed; padding: 8px; border-radius: 12px; font-size: .75rem; font-weight: 800; border: 2px solid #ffffff63; }
+  .tiltMeter span:first-child, .tiltMeter span:last-child { font-size: 1.55rem; line-height: 1; opacity: .4; }
+  .tiltMeter span[data-lit="true"] { color: #c0f265; opacity: 1; }
+  .touch button:focus-visible { outline: 3px solid #fbbf24; outline-offset: 2px; }
 
-  .turnPad,
-  .mainActions { display: flex; gap: 5px; }
-  .mainActions button { width: clamp(52px, 17vw, 80px); height: 54px; }
-
-  .directionPad {
-    --pad-cell: clamp(44px, 12vw, 62px);
-    display: grid;
-    grid-template-columns: repeat(3, var(--pad-cell));
-    grid-template-rows: repeat(3, var(--pad-cell));
-    gap: 2px;
-  }
-
-  .directionPad button[data-action="forward"] { grid-area: 1 / 2; }
-  .directionPad button[data-action="left"] { grid-area: 2 / 1; }
-  .directionPad button[data-action="right"] { grid-area: 2 / 3; }
-  .directionPad button[data-action="backward"] { grid-area: 3 / 2; }
 }
 
 @media (pointer: coarse) and (orientation: landscape) {
@@ -201,7 +198,10 @@
   .crew { width: min(40%, calc(100% - 340px), 24rem); }
   .footer { position: relative; }
   .crew { position: absolute; bottom: 0; }
-  .directionPad { --pad-cell: 44px; }
+  .touch { column-gap: max(12px, 20vw); }
+  .turnPad button, .mainActions button { height: 46px; width: clamp(48px, 9vw, 72px); }
+  .spinPad button { min-height: 44px; height: 44px; }
+  .steeringMode { justify-self: center; }
 }
 
 @media (pointer: coarse) and (orientation: landscape) and (min-width: 560px) {
@@ -209,3 +209,54 @@
   .timer { grid-area: 1 / 2; }
   .rightTools { grid-area: 1 / 3; }
 }
+
+.boostMeter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: #142640ed;
+  border: 1px solid #ffffff63;
+  border-radius: 999px;
+  padding: 3px 8px;
+  color: #fde68a;
+  font-size: 10px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.boostTrack { width: clamp(50px, 12vw, 90px); height: 7px; background: #342c42; border-radius: 10px; overflow: hidden; }
+.boostTrack > div { height: 100%; background: linear-gradient(90deg, #f59e0b, #fde047); transition: width 100ms linear; }
+.boostMeter[data-boosting="true"] { color: #fff; border-color: #fde047; }
+.boostKey { color: #dbeafe; background: #ffffff17; border-radius: 4px; padding: 1px 4px; }
+.gameSettings {
+  position: fixed; top: max(68px, calc(env(safe-area-inset-top) + 59px)); right: max(12px, env(safe-area-inset-right));
+  width: min(300px, calc(100% - 24px)); z-index: 35;
+  display: grid; gap: 10px; pointer-events: auto; background: #142640fa; color: #fff;
+  border: 2px solid #ffffff65; border-radius: 15px; padding: 12px;
+  box-shadow: 0 14px 36px #07152a66; font-size: .85rem;
+}
+.settingsHeader { display:flex; justify-content:space-between; align-items:center; color:#c0f265; font-size:1rem; }
+.settingsHeader button, .soundSetting { min-height:44px; display:flex; gap:8px; align-items:center; padding:8px; border-radius:9px; border:1px solid #ffffff45; color:white; }
+.settingsHeader button { justify-content:center; min-width:44px; }
+.soundSetting { background:#294760; width:100%; text-align:left; }
+.soundSetting span { flex:1; }
+.soundSetting b { color:#c0f265; }
+.gameSettings button:focus-visible { outline:3px solid #fbbf24; outline-offset:2px; }
+.mobileSettings { display:none; }
+@media (pointer: coarse), (any-pointer: coarse) and (hover: none) {
+  .mobileSettings { display:grid; gap:6px; }
+  .mobileSettings small { color:#dbeafe; }
+  .mobileSettings .modePicker { gap:3px; flex-wrap:wrap; }
+  .mobileSettings .modePicker button { min-height:44px; border:1px solid #ffffff45; border-radius:8px; padding:5px 9px; }
+  .mobileSettings .modePicker button[aria-pressed="true"] { color:#15272d; background:#c0f265; border-color:#e6ffa8; }
+  .boostKey { display:none; }
+  .touchNotice { grid-column:1 / -1; justify-self:center; color:white; background:#142640ed; padding:3px 8px; border-radius:8px; font-size:.68rem; }
+  .actionPad .mainActions button { width: clamp(44px, 13vw, 68px); }
+  .touch button[data-action="boost"] { background: #fbbf24; color: #202b35; }
+  .touch button[data-action="boost"][data-held="true"] { background:#fef08a; }
+  .touch button[data-action="boost"][data-charge="charging"] { background:#46546b; color:#e2e8f0; }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  .gameSettings { top: max(52px, calc(env(safe-area-inset-top) + 48px)); max-height: calc(100dvh - 72px); overflow:auto; }
+  .actionPad .mainActions button { width:clamp(44px,8vw,68px); }
+}
+@media (prefers-reduced-motion: reduce) { .boostTrack > div { transition:none; } }

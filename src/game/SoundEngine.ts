@@ -1,9 +1,13 @@
+import { generateFartPCM } from "./fartSfx";
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private muted = false;
   private ambientStarted = false;
   private ambientGain: GainNode | null = null;
+  private fartBus: DynamicsCompressorNode | null = null;
+  private fartBufferCache = new Map<string, AudioBuffer>();
   private readonly seatPitches = [0.82, 0.96, 1.08, 1.26, 0.9, 1.17];
   private lastFartAt = this.seatPitches.map(() => -Infinity);
 
@@ -16,6 +20,14 @@ export class SoundEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : 0.72;
       this.masterGain.connect(this.ctx.destination);
+      // Limit simultaneous six-seat SFX without touching LiveKit voice audio.
+      this.fartBus = this.ctx.createDynamicsCompressor();
+      this.fartBus.threshold.value = -21;
+      this.fartBus.knee.value = 14;
+      this.fartBus.ratio.value = 4;
+      this.fartBus.attack.value = 0.004;
+      this.fartBus.release.value = 0.12;
+      this.fartBus.connect(this.masterGain);
     }
     if (this.ctx.state === "suspended") {
       void this.ctx.resume().catch(() => {});
@@ -30,6 +42,9 @@ export class SoundEngine {
     this.ctx = null;
     this.masterGain = null;
     this.ambientGain = null;
+    this.fartBus = null;
+    this.fartBufferCache.clear();
+    this.lastFartAt.fill(-Infinity);
     this.ambientStarted = false;
   }
 
@@ -83,173 +98,36 @@ export class SoundEngine {
   }
 
   /**
-   * Plays one of 6 hilarious synthesized comedic fart sounds,
-   * pitch-tailored per bear seat so players can hear who ripped one!
+   * A tap gives a short airy puff. Existing repeated host fart-events create a
+   * longer fluttering sequence while held, with a fading tail on release.
    */
   public playFart(seatIndex: number, intensity = 1.0, forcedVariant?: number): number {
+    const variant = Number.isInteger(forcedVariant) && forcedVariant! >= 0 && forcedVariant! < 6
+      ? forcedVariant! : Math.floor(Math.random() * 6);
     this.unlock();
-    if (!this.ctx || !this.masterGain || this.muted) return 0;
-
+    if (!this.ctx || !this.masterGain || !this.fartBus || this.muted) return variant;
     const now = this.ctx.currentTime;
     const idx = Math.max(0, Math.min(this.seatPitches.length - 1, seatIndex));
-    if (now - this.lastFartAt[idx] < 0.14) return 0;
+    const elapsed = now - this.lastFartAt[idx];
+    if (elapsed < 0.14) return variant;
+    const continued = elapsed <= 0.40;
     this.lastFartAt[idx] = now;
-
-    // Distinct vocal/toot character per bear (Black=deep, Blue=mid, Orange=raspy, Green=squeaky)
-    const seatPitchMul = this.seatPitches[idx];
-    const variant = forcedVariant ?? Math.floor(Math.random() * 6);
-
-    const out = this.ctx.createGain();
-    const vol = Math.min(0.62, 0.34 + intensity * 0.24);
-    out.gain.setValueAtTime(0.001, now);
-    out.connect(this.masterGain);
-
-    // Core buzzing oscillator
-    const osc = this.ctx.createOscillator();
-    const sub = this.ctx.createOscillator();
-    const filter = this.ctx.createBiquadFilter();
-    const lfo = this.ctx.createOscillator();
-    const lfoGain = this.ctx.createGain();
-
-    let dur = 0.28;
-
-    if (variant === 0) {
-      // Classic Wet Brrraap
-      dur = 0.34 + Math.random() * 0.16;
-      osc.type = "sawtooth";
-      sub.type = "triangle";
-      osc.frequency.setValueAtTime(118 * seatPitchMul, now);
-      osc.frequency.exponentialRampToValueAtTime(52 * seatPitchMul, now + dur);
-      sub.frequency.setValueAtTime(60 * seatPitchMul, now);
-      sub.frequency.exponentialRampToValueAtTime(34 * seatPitchMul, now + dur);
-
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(360 * seatPitchMul, now);
-      filter.frequency.exponentialRampToValueAtTime(140 * seatPitchMul, now + dur);
-      filter.Q.value = 3.2;
-
-      lfo.frequency.setValueAtTime(28, now);
-      lfo.frequency.linearRampToValueAtTime(15, now + dur);
-      lfoGain.gain.value = 48;
-    } else if (variant === 1) {
-      // High Squeaky Toot!
-      dur = 0.22 + Math.random() * 0.1;
-      osc.type = "sawtooth";
-      sub.type = "sine";
-      osc.frequency.setValueAtTime(290 * seatPitchMul, now);
-      osc.frequency.exponentialRampToValueAtTime(175 * seatPitchMul, now + dur * 0.6);
-      osc.frequency.exponentialRampToValueAtTime(235 * seatPitchMul, now + dur);
-      sub.frequency.setValueAtTime(140 * seatPitchMul, now);
-
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(680 * seatPitchMul, now);
-      filter.Q.value = 5.5;
-
-      lfo.frequency.setValueAtTime(42, now);
-      lfoGain.gain.value = 26;
-    } else if (variant === 2) {
-      // Machine-Gun Pffft-Pffft-Pffft
-      dur = 0.38;
-      osc.type = "sawtooth";
-      sub.type = "square";
-      osc.frequency.setValueAtTime(95 * seatPitchMul, now);
-      osc.frequency.linearRampToValueAtTime(68 * seatPitchMul, now + dur);
-      sub.frequency.setValueAtTime(48 * seatPitchMul, now);
-
-      filter.type = "lowpass";
-      filter.frequency.setValueAtTime(520 * seatPitchMul, now);
-      filter.Q.value = 4.5;
-
-      lfo.frequency.setValueAtTime(35, now);
-      lfoGain.gain.value = 65;
-    } else if (variant === 3) {
-      // Deep Bass Ripper
-      dur = 0.44;
-      osc.type = "sawtooth";
-      sub.type = "sawtooth";
-      osc.frequency.setValueAtTime(78 * seatPitchMul, now);
-      osc.frequency.exponentialRampToValueAtTime(40 * seatPitchMul, now + dur);
-      sub.frequency.setValueAtTime(54 * seatPitchMul, now);
-      sub.frequency.exponentialRampToValueAtTime(28 * seatPitchMul, now + dur);
-
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(240 * seatPitchMul, now);
-      filter.Q.value = 2.8;
-
-      lfo.frequency.setValueAtTime(21, now);
-      lfoGain.gain.value = 34;
-    } else if (variant === 4) {
-      // Bubbly Underwater Bloop-Fart
-      dur = 0.35;
-      osc.type = "triangle";
-      sub.type = "sawtooth";
-      osc.frequency.setValueAtTime(160 * seatPitchMul, now);
-      osc.frequency.linearRampToValueAtTime(90 * seatPitchMul, now + dur);
-      sub.frequency.setValueAtTime(82 * seatPitchMul, now);
-
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(480 * seatPitchMul, now);
-      filter.frequency.linearRampToValueAtTime(210 * seatPitchMul, now + dur);
-      filter.Q.value = 6.2;
-
-      lfo.frequency.setValueAtTime(19, now);
-      lfoGain.gain.value = 80;
-    } else {
-      // Short Cheeky Trumpet Poot
-      dur = 0.19;
-      osc.type = "sawtooth";
-      sub.type = "triangle";
-      osc.frequency.setValueAtTime(210 * seatPitchMul, now);
-      osc.frequency.exponentialRampToValueAtTime(105 * seatPitchMul, now + dur);
-      sub.frequency.setValueAtTime(105 * seatPitchMul, now);
-
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(520 * seatPitchMul, now);
-      filter.Q.value = 4.0;
-
-      lfo.frequency.setValueAtTime(32, now);
-      lfoGain.gain.value = 35;
+    const key = `${idx}:${variant}:${Number(continued)}`;
+    let buffer = this.fartBufferCache.get(key);
+    if (!buffer) {
+      const pcm = generateFartPCM(this.ctx.sampleRate, this.seatPitches[idx], variant, continued, (idx + 1) * 997 + variant * 71 + Number(continued));
+      buffer = this.ctx.createBuffer(1, pcm.length, this.ctx.sampleRate);
+      buffer.getChannelData(0).set(pcm);
+      this.fartBufferCache.set(key, buffer);
     }
-
-    // Wet squelch noise layer
-    const noise = this.ctx.createBufferSource();
-    noise.buffer = this.createNoiseBuffer(dur + 0.05);
-    const noiseFilter = this.ctx.createBiquadFilter();
-    noiseFilter.type = "bandpass";
-    noiseFilter.frequency.setValueAtTime(420 * seatPitchMul, now);
-    noiseFilter.Q.value = 2.4;
-    const noiseGain = this.ctx.createGain();
-    noiseGain.gain.value = 0.32;
-
-    lfo.connect(lfoGain);
-    lfoGain.connect(osc.frequency);
-    lfoGain.connect(filter.frequency);
-
-    const subGain = this.ctx.createGain();
-    subGain.gain.value = 0.45;
-
-    osc.connect(filter);
-    sub.connect(subGain);
-    subGain.connect(filter);
-    noise.connect(noiseFilter);
-    noiseFilter.connect(noiseGain);
-    noiseGain.connect(out);
-    filter.connect(out);
-
-    out.gain.linearRampToValueAtTime(vol, now + 0.025);
-    out.gain.setValueAtTime(vol * 0.9, now + dur * 0.65);
-    out.gain.exponentialRampToValueAtTime(0.001, now + dur);
-
-    osc.start(now);
-    sub.start(now);
-    lfo.start(now);
-    noise.start(now);
-
-    osc.stop(now + dur + 0.03);
-    sub.stop(now + dur + 0.03);
-    lfo.stop(now + dur + 0.03);
-    noise.stop(now + dur + 0.03);
-
+    const src = this.ctx.createBufferSource();
+    const gain = this.ctx.createGain();
+    src.buffer = buffer;
+    gain.gain.value = Math.max(0, Math.min(0.36, 0.28 * intensity));
+    src.connect(gain);
+    gain.connect(this.fartBus);
+    src.onended = () => { src.disconnect(); gain.disconnect(); };
+    src.start(now);
     return variant;
   }
 

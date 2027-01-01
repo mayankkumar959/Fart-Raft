@@ -3,6 +3,7 @@ export type SoloControlScheme = "smart" | "chaos";
 
 export interface TouchDriveInput {
   thrust: boolean;
+  boost: boolean;
   brake: boolean;
   horizontal: number;
   vertical: number;
@@ -10,7 +11,7 @@ export interface TouchDriveInput {
 }
 
 export const NEUTRAL_TOUCH_INPUT: TouchDriveInput = {
-  thrust: false, brake: false, horizontal: 0, vertical: 0, turn: 0
+  thrust: false, boost: false, brake: false, horizontal: 0, vertical: 0, turn: 0
 };
 
 export interface SeatDisplayState {
@@ -32,6 +33,9 @@ export interface GameHudState {
   totalCheckpoints: number;
   popsCount: number;
   speed: number;
+  boostCharge: number;
+  boosting: boolean;
+  boostLocked: boolean;
   progressPercent: number;
   bannerText: string | null;
   bannerTone: "info" | "danger" | "success" | "countdown";

@@ -4,6 +4,7 @@ import type { GameEventPacket, NetPacket, PlayerInputPacket, WebRTCManager, Worl
 import { ParticleSystem } from "./ParticleSystem";
 import { buildRaftRig, type RaftRig } from "./RaftBuilder";
 import { SoundEngine } from "./SoundEngine";
+import { freshBoost, stepBoost, type BoostState } from "./boost";
 import { buildTrackScene, type TrackSceneRig } from "./TrackBuilder";
 import {
   buildCourseLayout,
@@ -19,6 +20,7 @@ import { NEUTRAL_TOUCH_INPUT, type GameHudState, type GameMode, type RunFinishSu
 
 interface RemoteSeatInput {
   farting: boolean;
+  boost: boolean;
   braking: boolean;
   lean: number;
   updatedAt: number;
@@ -92,6 +94,7 @@ export class GameEngine {
   private seatFarting: boolean[];
   private seatBraking: boolean[];
   private seatPressure: number[];
+  private seatBoost: BoostState[];
   private seatSpeaking: boolean[];
   private seatFartCooldown: number[];
   private remoteInputs: Map<number, RemoteSeatInput> = new Map();
@@ -129,6 +132,7 @@ export class GameEngine {
     this.seatBraking = Array<boolean>(this.seatCount).fill(false);
     this.seatSpeaking = Array<boolean>(this.seatCount).fill(false);
     this.seatPressure = Array<number>(this.seatCount).fill(1);
+    this.seatBoost = Array.from({ length: this.seatCount }, freshBoost);
     this.seatFartCooldown = Array<number>(this.seatCount).fill(0);
     this.soloScheme = cfg.soloScheme;
     this.localPlayerId = cfg.localPlayerId;
@@ -306,10 +310,10 @@ export class GameEngine {
 
   public setTouchControls(input: TouchDriveInput): void {
     this.touchAction = input;
-    if (input.thrust || input.brake || input.horizontal || input.vertical || input.turn) this.sound.unlock();
+    if (input.thrust || input.boost || input.brake || input.horizontal || input.vertical || input.turn) this.sound.unlock();
     if (this.mode === "coop" && !this.isHost) {
-      const { thrust, brake, turn } = this.readCoopInput();
-      this.sendGuestInput(thrust, brake, turn);
+      const { thrust, brake, turn, boost } = this.readCoopInput();
+      this.sendGuestInput(thrust, brake, turn, boost);
     }
   }
 
@@ -319,9 +323,11 @@ export class GameEngine {
     if (packet.type === "input") {
       if (this.isHost && isRaftSeat(packet.seatIndex) && sender.seatIndex === packet.seatIndex &&
           typeof packet.farting === "boolean" && typeof packet.braking === "boolean" &&
+          (packet.boost === undefined || typeof packet.boost === "boolean") &&
           (packet.lean === -1 || packet.lean === 0 || packet.lean === 1)) {
         this.remoteInputs.set(packet.seatIndex, {
           farting: packet.farting,
+          boost: packet.boost === true,
           braking: packet.braking,
           lean: packet.lean,
           updatedAt: performance.now()
@@ -359,6 +365,12 @@ export class GameEngine {
     this.seatFarting = [...s.seatFarting];
     this.seatBraking = [...s.seatBraking];
     this.seatPressure = [...s.seatPressure];
+    if (s.seatBoost?.length === this.seatCount && s.seatBoost.every(b => b &&
+      Number.isFinite(b.charge) && b.charge >= 0 && b.charge <= 1 &&
+      Number.isFinite(b.cooldown) && b.cooldown >= 0 && b.cooldown <= 2 &&
+      typeof b.active === "boolean" && typeof b.locked === "boolean")) {
+      this.seatBoost = s.seatBoost.map(b => ({ ...b }));
+    }
     const restarted = this.finished && !s.finished && s.elapsedMs < 500 && s.checkpointIndex === 0;
     if (restarted) this.onRunReset();
     this.finished = s.finished || (this.finished && !restarted);
@@ -409,6 +421,7 @@ export class GameEngine {
     this.popsCount = 0;
     this.popTimer = 0;
     this.seatPressure.fill(1);
+    this.seatBoost = Array.from({ length: this.seatCount }, freshBoost);
     this.respawnAtCheckpoint(0, false);
     this.showBanner("CROSS START TO BEGIN!", "info", 2.5);
     if (this.mode === "coop" && this.isHost) {
@@ -446,6 +459,7 @@ export class GameEngine {
     if (this.popTimer > 0 || this.finished) return;
     this.popsCount += 1;
     this.popTimer = 1.28;
+    this.seatBoost = this.seatBoost.map(b => ({ ...b, active: false }));
     this.vx = 0;
     this.vz = 0;
     this.angularVel = 0;
@@ -473,8 +487,9 @@ export class GameEngine {
     this.particles.spawnFartCloud(nozzle.x, Math.max(0.42, nozzle.y), nozzle.z, outX, outZ, 4);
     this.particles.spawnRipple(nozzle.x + outX * 0.4, nozzle.z + outZ * 0.4, 0.45, 2.2, 0.65);
 
-    this.cameraShake = Math.max(this.cameraShake, 0.14);
-    return this.sound.playFart(seatIndex, 0.95, forcedVariant);
+    const boosting = this.seatBoost[this.mode === "solo" ? 0 : seatIndex]?.active ?? false;
+    this.cameraShake = Math.max(this.cameraShake, boosting ? 0.20 : 0.14);
+    return this.sound.playFart(seatIndex, boosting ? 1.1 : 0.95, forcedVariant);
   }
 
   private getSeatName(seatIndex: number): string {
@@ -495,6 +510,7 @@ export class GameEngine {
     return {
       thrust: this.keys.has("Space") || this.keys.has("KeyW") || this.keys.has("ArrowUp") ||
         this.mouseFartPointer !== null || this.touchAction.thrust,
+      boost: this.keys.has("KeyB") || this.touchAction.boost,
       brake: this.keys.has("KeyS") || this.keys.has("ArrowDown") ||
         this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake,
       turn: Math.sign(Number(this.keys.has("KeyA") || this.keys.has("ArrowLeft")) -
@@ -502,11 +518,11 @@ export class GameEngine {
     };
   }
 
-  private sendGuestInput(farting: boolean, braking: boolean, lean: number): void {
+  private sendGuestInput(farting: boolean, braking: boolean, lean: number, boost = false): void {
     const host = this.roomPlayers.find((player) => player.isHost);
     if (!host) return;
     const packet: PlayerInputPacket = {
-      type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex, farting, braking, lean
+      type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex, farting, braking, lean, boost
     };
     this.webrtc?.sendTo(host.playerId, packet);
   }
@@ -515,10 +531,12 @@ export class GameEngine {
     farting: boolean[];
     braking: boolean[];
     leans: number[];
+    boosts: boolean[];
   } {
     const farting = Array<boolean>(this.seatCount).fill(false);
     const braking = Array<boolean>(this.seatCount).fill(false);
     const leans = Array<number>(this.seatCount).fill(0);
+    const boosts = Array<boolean>(this.seatCount).fill(false);
 
     if (this.mode === "solo") {
       const up = this.keys.has("KeyW") || this.keys.has("ArrowUp") || this.touchAction.vertical > 0;
@@ -527,7 +545,10 @@ export class GameEngine {
       const right = this.keys.has("KeyD") || this.keys.has("ArrowRight") || this.touchAction.horizontal > 0;
       const brakeKey = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake;
       const spin = Math.sign(Number(this.keys.has("KeyQ")) - Number(this.keys.has("KeyE")) + this.touchAction.turn);
-      const megaBoost = this.keys.has("Space") || this.touchAction.thrust;
+      const boostRequested = this.keys.has("KeyB") || this.touchAction.boost;
+      this.seatBoost[0] = stepBoost(this.seatBoost[0], boostRequested, !brakeKey && !this.finished, dt);
+      const boost = this.seatBoost[0].active;
+      const megaBoost = this.keys.has("Space") || this.touchAction.thrust || (boost && !up && !down && !left && !right);
 
       if (this.soloScheme === "smart") {
         // Desired thrust direction relative to camera forward & right!
@@ -582,37 +603,44 @@ export class GameEngine {
       }
       if (brakeKey) braking.fill(true);
       leans[0] = spin;
-      return { farting, braking, leans };
+      for (let i = 0; i < this.seatCount; i++) boosts[i] = boost && farting[i];
+      return { farting, braking, leans, boosts };
     }
 
     // CO-OP MULTIPLAYER MODE
-    const { thrust: localFart, brake: localBrake, turn: localLean } = this.readCoopInput();
+    const { thrust: localFart, brake: localBrake, turn: localLean, boost: localBoost } = this.readCoopInput();
     if (!this.isHost) {
       this.netSyncAccum += dt;
       if (this.netSyncAccum >= 0.033) {
         this.netSyncAccum = 0;
-        this.sendGuestInput(localFart, localBrake, localLean);
+        this.sendGuestInput(localFart, localBrake, localLean, localBoost);
       }
-      return { farting: this.seatFarting, braking: this.seatBraking, leans };
+      return { farting: this.seatFarting, braking: this.seatBraking, leans, boosts };
     }
 
     // Host combines own seat + remote seats
     const now = performance.now();
     for (let s = 0; s < this.seatCount; s++) {
+      let boostRequested = false;
       if (s === this.localSeatIndex) {
         farting[s] = localFart;
         braking[s] = localBrake;
         leans[s] = localLean;
+        boostRequested = localBoost;
       } else {
         const rem = this.roomPlayers.some((player) => player.seatIndex === s) ? this.remoteInputs.get(s) : undefined;
         if (rem && now - rem.updatedAt < 1200) {
           farting[s] = rem.farting;
           braking[s] = rem.braking;
           leans[s] = rem.lean;
+          boostRequested = rem.boost;
         }
       }
+      this.seatBoost[s] = stepBoost(this.seatBoost[s], boostRequested, !braking[s] && !this.finished, dt);
+      boosts[s] = this.seatBoost[s].active;
+      if (boosts[s]) farting[s] = true;
     }
-    return { farting, braking, leans };
+    return { farting, braking, leans, boosts };
   }
 
   private stepHostSimulation(dt: number): void {
@@ -637,7 +665,7 @@ export class GameEngine {
       this.elapsedMs += dt * 1000;
     }
 
-    const { farting, braking, leans } = this.computeLocalAndSeatInputs(dt);
+    const { farting, braking, leans, boosts } = this.computeLocalAndSeatInputs(dt);
     const cosA = Math.cos(this.raftAngle);
     const sinA = Math.sin(this.raftAngle);
 
@@ -646,7 +674,7 @@ export class GameEngine {
 
     for (let s = 0; s < this.seatCount; s++) {
       this.seatFartCooldown[s] = Math.max(0, this.seatFartCooldown[s] - dt);
-      const wantsFart = farting[s] && this.seatPressure[s] > 0.06;
+      const wantsFart = farting[s] && (boosts[s] || this.seatPressure[s] > 0.06);
 
       this.seatFarting[s] = wantsFart;
       this.seatBraking[s] = braking[s];
@@ -662,7 +690,7 @@ export class GameEngine {
         const outZ = -ox * sinA + oz * cosA;
 
         // Newton's 3rd Law: Farting outward pushes the raft in OPPOSITE direction!
-        const thrustAcc = this.mode === "solo" ? 13.8 : 16.5;
+        const thrustAcc = (this.mode === "solo" ? 13.8 : 16.5) * (boosts[s] ? 1.75 : 1);
         this.vx -= outX * thrustAcc * dt;
         this.vz -= outZ * thrustAcc * dt;
 
@@ -695,7 +723,7 @@ export class GameEngine {
 
     // Cap top speed so obstacles stay fair & readable
     const speed = Math.hypot(this.vx, this.vz);
-    const maxSpeed = 16.5;
+    const maxSpeed = boosts.some(Boolean) ? 23 : 16.5;
     if (speed > maxSpeed) {
       this.vx = (this.vx / speed) * maxSpeed;
       this.vz = (this.vz / speed) * maxSpeed;
@@ -924,6 +952,9 @@ export class GameEngine {
       totalCheckpoints: this.layout.checkpoints.length - 1,
       popsCount: this.popsCount,
       speed: Math.hypot(this.vx, this.vz),
+      boostCharge: this.seatBoost[this.mode === "solo" ? 0 : this.localSeatIndex]?.charge ?? 1,
+      boosting: this.seatBoost[this.mode === "solo" ? 0 : this.localSeatIndex]?.active ?? false,
+      boostLocked: this.seatBoost[this.mode === "solo" ? 0 : this.localSeatIndex]?.locked ?? false,
       progressPercent: progress,
       bannerText: this.bannerText,
       bannerTone: this.bannerTone,
@@ -962,6 +993,7 @@ export class GameEngine {
             seatFarting: [...this.seatFarting],
             seatBraking: [...this.seatBraking],
             seatPressure: [...this.seatPressure],
+            seatBoost: this.seatBoost.map(b => ({ ...b })),
             finished: this.finished
           };
           this.webrtc?.broadcast(snap);

@@ -5,6 +5,7 @@ export interface PlayerInputPacket {
   playerId: string;
   seatIndex: number;
   farting: boolean;
+  boost?: boolean;
   braking: boolean;
   lean: number; // -1, 0, 1
 }
@@ -27,6 +28,7 @@ export interface WorldSnapshotPacket {
   seatFarting: boolean[];
   seatBraking: boolean[];
   seatPressure: number[];
+  seatBoost?: Array<{ charge: number; cooldown: number; locked: boolean; active: boolean }>;
   finished: boolean;
 }
 

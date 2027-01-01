@@ -71,7 +71,8 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
   const me = room.players.find((p) => p.playerId === props.localPlayerId);
 
   const inviteUrl = `${window.location.origin}/?room=${room.code}`;
-  const canLaunch = room.players.length >= MIN_COOP_PLAYERS;
+  const allCrewConnected = room.players.every(p => p.playerId === props.localPlayerId || props.gamePeers[p.playerId]?.connected);
+  const canLaunch = room.players.length >= MIN_COOP_PLAYERS && allCrewConnected;
 
   const copyInvite = async () => {
     if (!inviteUrl) return;
@@ -214,7 +215,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                           </div>
                           {occupant && !isMe && (
                             <div className="text-[10px] text-slate-400 mt-0.5">
-                              {p2pConnected ? "● Game connected" : "○ Connecting WebRTC..."}
+                              {p2pConnected ? props.gamePeers[occupant.playerId]?.transport === "relay" ? "● Game connected (relay)" : "● Game connected" : "○ Connecting game…"}
                             </div>
                           )}
                         </div>
@@ -279,7 +280,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                     className="cartoon-btn flex-1 py-4 rounded-2xl bg-lime-400 hover:bg-lime-300 disabled:opacity-50 border-[3px] border-slate-900 text-slate-950 font-extrabold text-lg flex items-center justify-center gap-2"
                   >
                     <Play className="w-5 h-5 fill-slate-950" />
-                    {canLaunch ? `LAUNCH RAFT (${room.players.length} PLAYERS)` : "INVITE AT LEAST ONE FRIEND"}
+                    {canLaunch ? `LAUNCH RAFT (${room.players.length} PLAYERS)` : room.players.length < MIN_COOP_PLAYERS ? "INVITE AT LEAST ONE FRIEND" : "WAITING FOR ALL PLAYERS TO CONNECT"}
                   </button>
                 ) : (
                   <button

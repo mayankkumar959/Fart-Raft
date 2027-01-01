@@ -82,3 +82,23 @@ test("speaker-only never requests a mic; mic-on enables speaker; separate off to
    else delete globalThis.navigator;
  }
 });
+
+test("voice relay fans out distinct audio to every other member in 2–6 player rooms",async()=>{
+ delete process.env.DATABASE_URL;
+ process.env.ROOM_SESSION_SECRET="unit-test-voice-secret-only-not-production";
+ const {createRoom,joinRoom}=await import("../src/lib/db.ts");
+ const {exchangeVoice}=await import("../src/lib/voice-relay-store.ts");
+ for(let n=2;n<=6;n++){
+  const ids=Array.from({length:n},(_,i)=>`voice-${n}-${i}`);
+  const room=await createRoom(ids[0],ids[0],0);
+  for(let i=1;i<n;i++)await joinRoom(room.code,ids[i],ids[i],i);
+  const frames=ids.map((_,i)=>Buffer.from(encodeVoiceFrame(new Int16Array(VOICE_SAMPLES).fill((i+1)*300))).toString("base64"));
+  for(let i=0;i<n;i++)await exchangeVoice({code:room.code,playerId:ids[i],cursor:0,frames:[frames[i]],rtcReady:false,muted:false,speaking:true});
+  for(let i=0;i<n;i++){
+   const data=await exchangeVoice({code:room.code,playerId:ids[i],cursor:0,frames:[],rtcReady:false,muted:false,speaking:false});
+   assert.equal(data.peers.length,n-1);
+   assert.deepEqual(data.frames.map(p=>p.playerId).sort(),ids.filter(id=>id!==ids[i]).sort());
+   for(const packet of data.frames)assert.deepEqual(packet.frames,[frames[ids.indexOf(packet.playerId)]]);
+  }
+ }
+});

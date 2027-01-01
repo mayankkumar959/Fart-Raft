@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCcw, RotateCw, Square, Wind, Zap, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCcw, RotateCw, Zap, Volume2, VolumeX, X } from "lucide-react";
 import { NEUTRAL_TOUCH_INPUT, type GameMode, type TouchDriveInput } from "@/game/types";
 import { screenTilt, tiltDirection } from "@/game/tiltSteering";
 import { composeTouchInput, type DriveAction } from "@/game/touchDrive";
@@ -232,7 +232,7 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
             <button type="button" aria-pressed={steering === "gyro"} disabled={pending} onClick={() => void enableGyro()}>{pending ? "Enabling…" : "Gyro"}</button>
             {steering === "gyro" && <button type="button" onClick={() => { center.current = null; direction.current = 0; setTilt(0); emit(); setNotice("Close settings holding phone comfortably."); }}>Recenter</button>}
           </div>
-          <small>{steering === "gyro" ? "Tilt left or right. Thrust, brake and boost stay on the right." : "Tap arrows on the left to steer."}</small>
+          <small>{steering === "gyro" ? "Tilt left or right. Up/down arrows and Boost stay on the right." : "Tap arrows on the left to steer."}</small>
           {notice && <p className={styles.tiltNotice} role="status">{notice}</p>}
         </div>
       </section>
@@ -257,18 +257,14 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
           </div>
         )}
       </div>
-      <div className={styles.actionPad} role="group" aria-label="Raft actions">
-        {mode === "solo" && (
-          <div className={styles.mainActions}>
-            {control("forward", "Move forward", <ArrowUp aria-hidden />)}
-            {control("backward", "Move backward", <ArrowDown aria-hidden />)}
-          </div>
-        )}
+      <div className={styles.actionPad} role="group" aria-label="Forward and backward controls">
         <div className={styles.mainActions}>
-          {control("thrust", "Thrust", mode === "coop" ? <ArrowUp aria-hidden /> : <Wind aria-hidden />, "Thrust")}
-          {control("brake", "Brake", mode === "coop" ? <ArrowDown aria-hidden /> : <Square aria-hidden />, "Brake")}
-          {control("boost", "Boost", <Zap aria-hidden />, "Boost")}
+          {control("forward", mode === "solo" ? "Move forward" : "Thrust forward", <ArrowUp aria-hidden />)}
+          {control("backward", mode === "solo" ? "Move backward" : "Brake raft", <ArrowDown aria-hidden />)}
         </div>
+      </div>
+      <div className={styles.boostDock} aria-label="Rechargeable boost">
+        {control("boost", "Boost", <Zap aria-hidden />, "Boost")}
       </div>
     </div>
     </>

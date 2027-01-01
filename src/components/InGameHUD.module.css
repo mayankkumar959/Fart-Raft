@@ -81,6 +81,7 @@
 }
 
 .footer {
+  position: relative;
   display: flex;
   align-items: center;
   flex-direction: column;
@@ -260,3 +261,19 @@
   .actionPad .mainActions button { width:clamp(44px,8vw,68px); }
 }
 @media (prefers-reduced-motion: reduce) { .boostTrack > div { transition:none; } }
+
+/* Boost floats above the crew-name strip, separate from the two right-hand arrows. */
+@media (pointer: coarse), (any-pointer: coarse) and (hover: none) {
+  .boostDock { position: absolute; right: 0; top: -56px; z-index: 2; pointer-events: auto; }
+  .boostDock button { height: 50px; width: clamp(70px, 19vw, 90px); }
+  .actionPad .mainActions button { width: clamp(48px, 15vw, 76px); height: 54px; }
+  .touch button[data-action="forward"] { background: #c0f265; color: #15272d; }
+  .touch button[data-action="forward"][data-held="true"] { background: #e6ffa8; }
+  .touch button[data-action="backward"] { background: #3c5572; color: white; }
+  .touch button[data-action="backward"][data-held="true"] { background: #567990; }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  .boostDock { top: -49px; }
+  .boostDock button { height: 44px; }
+  .actionPad .mainActions button { width: clamp(48px, 9vw, 72px); height: 46px; }
+}

@@ -69,3 +69,16 @@ test('brake prevents boost activation and charge remains bounded', () => {
   const touch=composeTouchInput('coop',new Set(['turnRight','boost']),null);
   assert(touch.boost && touch.turn===-1 && !touch.thrust);
 });
+
+test('only up/down arrows are needed: solo reverse and chord brake, co-op thrust and brake', () => {
+  const forward = composeTouchInput("solo", new Set(["forward"]), null);
+  assert.equal(forward.vertical,1); assert(!forward.thrust && !forward.brake);
+  const reverse = composeTouchInput("solo", new Set(["backward"]), null);
+  assert.equal(reverse.vertical,-1); assert(!reverse.brake);
+  const both = composeTouchInput("solo", new Set(["forward","backward"]), null);
+  assert.equal(both.vertical,0); assert(both.brake);
+  assert(composeTouchInput("coop",new Set(["forward"]),null).thrust);
+  assert(composeTouchInput("coop",new Set(["backward"]),null).brake);
+  const drive = composeTouchInput("coop",new Set(["forward","boost","turnLeft"]),null);
+  assert(drive.thrust && drive.boost && drive.turn===1);
+});

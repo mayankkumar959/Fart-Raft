@@ -224,8 +224,8 @@ export function InGameHUD(props: InGameHUDProps) {
           <div className="font-extrabold text-lime-300 mb-1.5 uppercase tracking-wider">Controls</div>
           <p className={styles.touchHelp}>
             {props.mode === "solo"
-              ? "Left: steer or spin. Right: forward/back, thrust, brake and boost. Choose Gyro to steer by tilting your phone."
-              : "Left: steer with arrows or Gyro. Right: hold Thrust, Brake or Boost. Recenter Gyro while holding your phone comfortably."}
+              ? "Left: steer or spin. Right: ↑ forward, ↓ backward. Hold both arrows to brake. Boost is above the crew. Choose Gyro to tilt-steer."
+              : "Left: steer with arrows or Gyro. Right: ↑ thrust, ↓ brake. Boost is above the crew."}
           </p>
           {props.mode === "solo" ? (
             <ul className={`${styles.keyboardHelp} space-y-1 text-slate-200`}>

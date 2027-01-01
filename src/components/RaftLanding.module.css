@@ -323,3 +323,7 @@
     margin-inline: auto;
   }
 }
+
+.headerActions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; }
+.headerActions button:focus-visible { outline: 3px solid #ac4931; outline-offset: 3px; border-radius: 5px; }
+@media (max-width: 440px) { .headerActions { gap: 6px; } .headerActions .scoreLink { font-size: .73rem; gap: 4px; } }

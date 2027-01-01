@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ArrowRight, ChevronDown, Mic, Play, Trophy, Users, Waves } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS } from "@/lib/types";
 import { LeaderboardPanel } from "./LeaderboardPanel";
+import { PwaInstallButton } from "./PwaInstall";
 import styles from "./RaftLanding.module.css";
 
 interface RaftLandingProps {
@@ -32,6 +33,8 @@ export function RaftLanding(props: RaftLandingProps) {
             <span className={styles.mark}><Waves size={21} aria-hidden="true" /></span>
             Fart Raft
           </div>
+          <div className={styles.headerActions}>
+          <PwaInstallButton className={styles.scoreLink} />
           <button
             type="button"
             className={styles.scoreLink}
@@ -41,6 +44,7 @@ export function RaftLanding(props: RaftLandingProps) {
           >
             <Trophy size={16} aria-hidden="true" /> Leaderboard
           </button>
+          </div>
         </header>
 
         {showLeaderboard && (
@@ -115,7 +119,7 @@ export function RaftLanding(props: RaftLandingProps) {
                 </button>
                 <details>
                   <summary>How to play <ChevronDown size={15} aria-hidden="true" /></summary>
-                  <p>On a phone, use the on-screen Thrust, Brake and turn buttons. On a keyboard, press Space to thrust, A and D to turn, and S to brake. Use voice chat to coordinate.</p>
+                  <p>On a phone, steer with left/right arrows or Gyro, use up/down on the right and Boost above the crew. On a keyboard, press Space to thrust, A/D to turn, S to brake and B for boost. Use voice chat in co-op.</p>
                 </details>
               </div>
             </div>
@@ -137,7 +141,7 @@ export function RaftLanding(props: RaftLandingProps) {
           <span className={styles.swatches} aria-hidden="true">
             {BEAR_SLOTS.map((slot) => <i key={slot.key} style={{ backgroundColor: slot.accentHex }} />)}
           </span>
-          Play in your browser. Invite friends with a room link.
+          Play in your browser or install on your home screen. Invite friends with a room link.
         </footer>
       </div>
     </div>

@@ -119,7 +119,7 @@ export class ReliableVoice {
       }
       this.source.connect(this.capture);this.capture.connect(this.silent);
       for(const track of stream.getAudioTracks())track.onended=()=>{
-        if(!this.stopped&&this.stream===stream){this.muted=true;this.micNotice="Microphone disconnected. Listening only; press Unmute to retry.";this.rtcReady=false;this.setTransport(false);this.emit();}
+        if(!this.stopped&&this.stream===stream){this.muted=true;this.micNotice="Microphone disconnected. Listening only; tap Mic On to retry.";this.rtcReady=false;this.setTransport(false);this.emit();}
       };
       this.muted=false;this.micNotice=null;
       void this.resumeAudio();this.emit();
@@ -128,7 +128,7 @@ export class ReliableVoice {
     }catch(e){
       if(this.stopped)return;
       this.muted=true;
-      this.micNotice=e instanceof DOMException&&e.name==="NotAllowedError"?"Listening only. Allow microphone access and press Unmute to talk.":"Listening only. No available microphone; connect one and press Unmute.";
+      this.micNotice=e instanceof DOMException&&e.name==="NotAllowedError"?"Listening only. Allow microphone access and tap Mic On to talk.":"Listening only. No available microphone; connect one and tap Mic On.";
       this.emit();
     }finally{this.acquiring=false;}
   }

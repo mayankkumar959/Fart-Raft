@@ -1,0 +1,456 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BEAR_SLOTS, type RoomState } from "@/lib/types";
+import { WebRTCManager, type VoicePeerState } from "@/lib/webrtc";
+import type { GameEngine } from "@/game/GameEngine";
+import type { GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from "@/game/types";
+import { GameCanvas } from "@/components/GameCanvas";
+import { InGameHUD } from "@/components/InGameHUD";
+import { LobbyOverlay } from "@/components/LobbyOverlay";
+import { VictoryModal } from "@/components/VictoryModal";
+
+function getOrCreatePlayerId(): string {
+  if (typeof window === "undefined") return "bear-ssr";
+  const key = "toot_float_player_id";
+  let id = sessionStorage.getItem(key);
+  if (!id) {
+    id = `p_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+    sessionStorage.setItem(key, id);
+  }
+  return id;
+}
+
+const INITIAL_HUD: GameHudState = {
+  elapsedMs: 0,
+  runActive: false,
+  finished: false,
+  checkpointIndex: 0,
+  totalCheckpoints: 4,
+  popsCount: 0,
+  speed: 0,
+  progressPercent: 0,
+  bannerText: null,
+  bannerTone: "info",
+  seats: [0, 1, 2, 3].map((i) => ({
+    seatIndex: i,
+    name: BEAR_SLOTS[i].defaultName,
+    isLocal: i === 0,
+    isHuman: i === 0,
+    farting: false,
+    braking: false,
+    speaking: false,
+    pressure: 1
+  })) as GameHudState["seats"]
+};
+
+export default function HomePage() {
+  const [playerId, setPlayerId] = useState<string>("bear-init");
+  const [nickname, setNickname] = useState<string>("Klurge");
+  const [preferredSeat, setPreferredSeat] = useState<number>(0);
+
+  const [inGame, setInGame] = useState<boolean>(false);
+  const [gameMode, setGameMode] = useState<GameMode>("solo");
+  const [soloScheme, setSoloScheme] = useState<SoloControlScheme>("smart");
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [hud, setHud] = useState<GameHudState>(INITIAL_HUD);
+  const [sfxMuted, setSfxMuted] = useState<boolean>(false);
+  const [finishSummary, setFinishSummary] = useState<RunFinishSummary | null>(null);
+  const [savedRun, setSavedRun] = useState<boolean>(false);
+  const [leaderboardRefresh, setLeaderboardRefresh] = useState<number>(0);
+
+  // Voice Chat State
+  const [micEnabled, setMicEnabled] = useState<boolean>(false);
+  const [micMuted, setMicMuted] = useState<boolean>(false);
+  const [localSpeaking, setLocalSpeaking] = useState<boolean>(false);
+  const [voicePeers, setVoicePeers] = useState<Record<string, VoicePeerState>>({});
+
+  const engineRef = useRef<GameEngine | null>(null);
+  const webrtcRef = useRef<WebRTCManager | null>(null);
+  const runSubmittedRef = useRef<boolean>(false);
+
+  // Initialize Player ID & check invite URL (?room=CODE)
+  useEffect(() => {
+    const pid = getOrCreatePlayerId();
+    setPlayerId(pid);
+    const savedName = localStorage.getItem("toot_float_name");
+    if (savedName) setNickname(savedName);
+
+    const params = new URLSearchParams(window.location.search);
+    const inviteCode = params.get("room");
+    if (inviteCode && inviteCode.length >= 4) {
+      void joinRoomByCode(inviteCode.toUpperCase(), pid, savedName || "Bear", 0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleNicknameChange = (name: string) => {
+    setNickname(name);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("toot_float_name", name);
+    }
+  };
+
+  // Keyboard shortcut V to mute/unmute Voice Chat
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || ["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
+      if (e.code === "KeyV" && webrtcRef.current && micEnabled) {
+        const nextMuted = webrtcRef.current.toggleMute();
+        setMicMuted(nextMuted);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [micEnabled]);
+
+  // Setup WebRTC Voice + DataChannel whenever entering a room
+  const roomCode = room?.code ?? null;
+  useEffect(() => {
+    if (!roomCode || !playerId || playerId === "bear-init") return;
+
+    const mgr = new WebRTCManager(roomCode, playerId);
+    mgr.onPacket = (from, packet) => {
+      engineRef.current?.handleIncomingPacket(from, packet);
+    };
+    mgr.onVoiceStateChange = (st) => {
+      setMicEnabled(st.micEnabled);
+      setMicMuted(st.muted);
+      setLocalSpeaking(st.localSpeaking);
+      setVoicePeers(st.peers);
+      const speakMap: Record<string, boolean> = {};
+      for (const [id, p] of Object.entries(st.peers)) {
+        speakMap[id] = p.speaking;
+      }
+      engineRef.current?.updateSpeakingMap(speakMap, st.localSpeaking);
+    };
+    mgr.start();
+    webrtcRef.current = mgr;
+
+    return () => {
+      mgr.dispose();
+      webrtcRef.current = null;
+      setMicEnabled(false);
+      setMicMuted(false);
+      setLocalSpeaking(false);
+      setVoicePeers({});
+    };
+  }, [roomCode, playerId]);
+
+  // Sync peers whenever room players list updates
+  useEffect(() => {
+    if (room && webrtcRef.current) {
+      webrtcRef.current.syncRoomPlayers(room.players);
+    }
+  }, [room]);
+
+  // Poll room state & send heartbeat while in a Co-op Room
+  useEffect(() => {
+    if (!roomCode || !playerId || playerId === "bear-init") return;
+    let disposed = false;
+    let pending = false;
+    const interval = setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ playerId, action: "heartbeat" })
+        });
+        if (!res.ok) return;
+        const { room: nextRoom } = await res.json() as { room: RoomState };
+        if (disposed) return;
+        setRoom(nextRoom);
+        const playing = nextRoom.status === "playing";
+        setGameMode("coop");
+        setInGame(playing);
+        if (!playing) {
+          setFinishSummary(null);
+          setSavedRun(false);
+          runSubmittedRef.current = false;
+        }
+      } catch {
+        // Retry on the next heartbeat.
+      } finally {
+        pending = false;
+      }
+    }, 1500);
+    return () => {
+      disposed = true;
+      clearInterval(interval);
+    };
+  }, [roomCode, playerId]);
+
+  const handlePlaySolo = () => {
+    setError(null);
+    setRoom(null);
+    setGameMode("solo");
+    setFinishSummary(null);
+    setSavedRun(false);
+    runSubmittedRef.current = false;
+    setInGame(true);
+  };
+
+  const handleCreateRoom = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          playerId,
+          nickname: nickname.trim() || "Bear1",
+          preferredSeat
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.room) {
+        setError(data.error || "Could not create room");
+      } else {
+        setRoom(data.room);
+        window.history.replaceState({}, "", `/?room=${data.room.code}`);
+      }
+    } catch {
+      setError("Network error while creating room");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const joinRoomByCode = async (code: string, pid: string, name: string, seat: number) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(code)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          playerId: pid,
+          nickname: name.trim() || "Bear",
+          preferredSeat: seat
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.room) {
+        setError(data.error || "Room not found");
+      } else {
+        setRoom(data.room);
+        window.history.replaceState({}, "", `/?room=${data.room.code}`);
+        if (data.room.status === "playing") {
+          setGameMode("coop");
+          setInGame(true);
+        }
+      }
+    } catch {
+      setError("Network error while joining room");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const sendRoomAction = async (
+    action: "toggle_ready" | "change_seat" | "start_game" | "return_lobby" | "leave",
+    seatIndex?: number
+  ) => {
+    if (!room) return;
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(room.code)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playerId, action, seatIndex })
+      });
+      if (action === "leave") {
+        setRoom(null);
+        setInGame(false);
+        window.history.replaceState({}, "", "/");
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        if (data.room) {
+          setRoom(data.room);
+          if (action === "return_lobby") setInGame(false);
+          if (action === "start_game") {
+            setGameMode("coop");
+            setFinishSummary(null);
+            setSavedRun(false);
+            runSubmittedRef.current = false;
+            setInGame(true);
+          }
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleBackToLobby = () => {
+    if (room) {
+      void sendRoomAction(room.hostPlayerId === playerId ? "return_lobby" : "leave");
+    } else {
+      setInGame(false);
+    }
+    setFinishSummary(null);
+  };
+
+  const handleEnableMic = async () => {
+    if (!webrtcRef.current) return;
+    const ok = await webrtcRef.current.enableMicrophone();
+    if (!ok) {
+      setError("Microphone permission denied. Please allow mic access in browser settings.");
+    } else {
+      setError(null);
+    }
+  };
+
+  const handleToggleMicInGame = async () => {
+    if (!webrtcRef.current) return;
+    if (!micEnabled) {
+      await handleEnableMic();
+    } else {
+      const nextMuted = webrtcRef.current.toggleMute();
+      setMicMuted(nextMuted);
+    }
+  };
+
+  const handleRunFinished = useCallback(
+    async (summary: RunFinishSummary) => {
+      setFinishSummary(summary);
+      if (runSubmittedRef.current) return;
+      // Only Solo or Co-op Host submits once to avoid duplicates
+      const isHostLocal = gameMode === "solo" || room?.hostPlayerId === playerId;
+      if (!isHostLocal) return;
+      runSubmittedRef.current = true;
+
+      try {
+        const res = await fetch("/api/leaderboard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            roomCode: room?.code ?? null,
+            mode: summary.mode,
+            teamNames: summary.teamNames,
+            timeMs: summary.timeMs,
+            popsCount: summary.popsCount,
+            playerCount: summary.playerCount
+          })
+        });
+        if (res.ok) {
+          setSavedRun(true);
+          setLeaderboardRefresh((c) => c + 1);
+        }
+      } catch {
+        // Ignore
+      }
+    },
+    [gameMode, room, playerId]
+  );
+
+  const meInRoom = room?.players.find((p) => p.playerId === playerId);
+  const localSeatIndex = gameMode === "solo" ? 0 : meInRoom?.seatIndex ?? 0;
+  const isHost = gameMode === "solo" || room?.hostPlayerId === playerId;
+  const connectedPeersCount = Object.values(voicePeers).filter((p) => p.connected).length;
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-sky-400">
+      {/* Live 3D Game Engine Canvas */}
+      {inGame && (
+        <GameCanvas
+          mode={gameMode}
+          localPlayerId={playerId}
+          localNickname={nickname}
+          localSeatIndex={localSeatIndex}
+          isHost={isHost}
+          roomPlayers={room?.players ?? []}
+          soloScheme={soloScheme}
+          webrtc={webrtcRef.current}
+          engineRef={engineRef}
+          onHudUpdate={setHud}
+          onRunFinished={(s) => void handleRunFinished(s)}
+        />
+      )}
+
+      {/* In-Game HUD */}
+      {inGame && (
+        <InGameHUD
+          hud={hud}
+          mode={gameMode}
+          roomCode={room?.code ?? null}
+          soloScheme={soloScheme}
+          isHost={isHost}
+          sfxMuted={sfxMuted}
+          micEnabled={micEnabled}
+          micMuted={micMuted}
+          connectedPeersCount={connectedPeersCount}
+          onToggleSoloScheme={() => setSoloScheme((s) => (s === "smart" ? "chaos" : "smart"))}
+          onToggleSfx={() => {
+            const next = !sfxMuted;
+            setSfxMuted(next);
+            engineRef.current?.sound.setMuted(next);
+          }}
+          onEnableOrToggleMic={() => void handleToggleMicInGame()}
+          onRestart={() => {
+            setFinishSummary(null);
+            setSavedRun(false);
+            runSubmittedRef.current = false;
+            engineRef.current?.resetFullRun();
+          }}
+          onExitToLobby={handleBackToLobby}
+          onTouchControls={(patch) => engineRef.current?.setTouchControls(patch)}
+        />
+      )}
+
+      {/* Lobby / Title Screen */}
+      {!inGame && (
+        <LobbyOverlay
+          nickname={nickname}
+          onNicknameChange={handleNicknameChange}
+          preferredSeat={preferredSeat}
+          onPreferredSeatChange={setPreferredSeat}
+          room={room}
+          localPlayerId={playerId}
+          loading={loading}
+          error={error}
+          micEnabled={micEnabled}
+          muted={micMuted}
+          localSpeaking={localSpeaking}
+          voicePeers={voicePeers}
+          leaderboardRefresh={leaderboardRefresh}
+          onPlaySolo={handlePlaySolo}
+          onCreateRoom={() => void handleCreateRoom()}
+          onJoinRoom={(code) => void joinRoomByCode(code, playerId, nickname, preferredSeat)}
+          onToggleReady={() => void sendRoomAction("toggle_ready")}
+          onChangeSeat={(seat) => void sendRoomAction("change_seat", seat)}
+          onStartCoopGame={() => void sendRoomAction("start_game")}
+          onLeaveRoom={() => void sendRoomAction("leave")}
+          onEnableMic={() => void handleEnableMic()}
+          onToggleMute={() => {
+            if (webrtcRef.current) {
+              setMicMuted(webrtcRef.current.toggleMute());
+            }
+          }}
+        />
+      )}
+
+      {/* Victory Modal */}
+      {inGame && finishSummary && (
+        <VictoryModal
+          summary={finishSummary}
+          savedToLeaderboard={savedRun}
+          onPlayAgain={() => {
+            setFinishSummary(null);
+            setSavedRun(false);
+            runSubmittedRef.current = false;
+            engineRef.current?.resetFullRun();
+          }}
+          onBackToLobby={handleBackToLobby}
+        />
+      )}
+    </main>
+  );
+}

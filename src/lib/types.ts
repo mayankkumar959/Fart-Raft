@@ -1,0 +1,96 @@
+export type BearColorKey = "black" | "blue" | "orange" | "green";
+
+export interface BearSlotMeta {
+  seatIndex: number;
+  key: BearColorKey;
+  label: string;
+  bodyHex: string;
+  accentHex: string;
+  bellyHex: string;
+  defaultName: string;
+}
+
+export const BEAR_SLOTS: BearSlotMeta[] = [
+  {
+    seatIndex: 0,
+    key: "black",
+    label: "Shadow Bear",
+    bodyHex: "#2d2a29",
+    accentHex: "#4a4543",
+    bellyHex: "#5b524d",
+    defaultName: "Chonky"
+  },
+  {
+    seatIndex: 1,
+    key: "blue",
+    label: "Splash Bear",
+    bodyHex: "#2c6e8f",
+    accentHex: "#4793b8",
+    bellyHex: "#7dbad6",
+    defaultName: "Bubble"
+  },
+  {
+    seatIndex: 2,
+    key: "orange",
+    label: "Klurge Bear",
+    bodyHex: "#d98245",
+    accentHex: "#f0a267",
+    bellyHex: "#f7cfa6",
+    defaultName: "Klurge"
+  },
+  {
+    seatIndex: 3,
+    key: "green",
+    label: "Potato Frog",
+    bodyHex: "#5aa832",
+    accentHex: "#79c94b",
+    bellyHex: "#b7e88b",
+    defaultName: "Potato"
+  }
+];
+
+export interface RoomPlayer {
+  playerId: string;
+  nickname: string;
+  seatIndex: number;
+  isReady: boolean;
+  isHost: boolean;
+  lastSeen?: string;
+}
+
+export interface RoomState {
+  code: string;
+  hostPlayerId: string;
+  status: "lobby" | "playing" | "finished";
+  players: RoomPlayer[];
+  dbConnected: boolean;
+}
+
+export interface SignalMessage {
+  id: number;
+  roomCode: string;
+  fromPlayerId: string;
+  toPlayerId: string;
+  signalType: "offer" | "answer" | "ice";
+  payload: unknown;
+  createdAt: string;
+}
+
+export interface LeaderboardEntry {
+  id: number;
+  roomCode: string | null;
+  mode: "solo" | "coop";
+  teamNames: string[];
+  timeMs: number;
+  popsCount: number;
+  playerCount: number;
+  createdAt: string;
+}
+
+export function formatRunTime(ms: number): string {
+  const clamped = Math.max(0, Math.floor(ms));
+  const minutes = Math.floor(clamped / 60000);
+  const seconds = Math.floor((clamped % 60000) / 1000);
+  const centis = Math.floor((clamped % 1000) / 10);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(centis).padStart(2, "0")}`;
+}

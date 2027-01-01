@@ -1,0 +1,496 @@
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+import type { LeaderboardEntry, RoomPlayer, RoomState, SignalMessage } from "./types";
+
+let sqlClient: NeonQueryFunction<false, false> | null = null;
+let schemaInitialized = false;
+let schemaInitPromise: Promise<void> | null = null;
+
+// In-memory fallback so local development works immediately even before DATABASE_URL is added
+interface MemoryStore {
+  rooms: Map<string, { code: string; hostPlayerId: string; status: "lobby" | "playing" | "finished"; updatedAt: number }>;
+  players: Map<string, RoomPlayer[]>;
+  signals: SignalMessage[];
+  nextSignalId: number;
+  leaderboard: LeaderboardEntry[];
+  nextRunId: number;
+}
+
+const globalForMem = globalThis as unknown as { __tootFloatMem?: MemoryStore };
+const mem: MemoryStore = globalForMem.__tootFloatMem ?? {
+  rooms: new Map(),
+  players: new Map(),
+  signals: [],
+  nextSignalId: 1,
+  leaderboard: [],
+  nextRunId: 1
+};
+globalForMem.__tootFloatMem = mem;
+
+export function hasNeonDatabase(): boolean {
+  return Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.trim().length > 10);
+}
+
+export function getSql(): NeonQueryFunction<false, false> | null {
+  if (!hasNeonDatabase()) return null;
+  if (!sqlClient) {
+    sqlClient = neon(process.env.DATABASE_URL!);
+  }
+  return sqlClient;
+}
+
+export async function ensureSchema(): Promise<boolean> {
+  const sql = getSql();
+  if (!sql) return false;
+  if (schemaInitialized) return true;
+  if (!schemaInitPromise) {
+    schemaInitPromise = (async () => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS rooms (
+          code VARCHAR(8) PRIMARY KEY,
+          host_player_id VARCHAR(64) NOT NULL,
+          status VARCHAR(20) NOT NULL DEFAULT 'lobby',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS room_players (
+          room_code VARCHAR(8) NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+          player_id VARCHAR(64) NOT NULL,
+          nickname VARCHAR(24) NOT NULL,
+          seat_index SMALLINT NOT NULL CHECK (seat_index >= 0 AND seat_index <= 3),
+          is_ready BOOLEAN NOT NULL DEFAULT FALSE,
+          is_host BOOLEAN NOT NULL DEFAULT FALSE,
+          last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (room_code, player_id)
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS webrtc_signals (
+          id BIGSERIAL PRIMARY KEY,
+          room_code VARCHAR(8) NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+          from_player_id VARCHAR(64) NOT NULL,
+          to_player_id VARCHAR(64) NOT NULL,
+          signal_type VARCHAR(20) NOT NULL,
+          payload JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_webrtc_signals_lookup
+        ON webrtc_signals (room_code, to_player_id, id)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS leaderboard_runs (
+          id BIGSERIAL PRIMARY KEY,
+          room_code VARCHAR(8),
+          mode VARCHAR(16) NOT NULL DEFAULT 'solo',
+          team_names JSONB NOT NULL,
+          time_ms INTEGER NOT NULL CHECK (time_ms > 0),
+          pops_count INTEGER NOT NULL DEFAULT 0,
+          player_count SMALLINT NOT NULL DEFAULT 1,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_leaderboard_best_time
+        ON leaderboard_runs (time_ms ASC, created_at DESC)
+      `;
+      schemaInitialized = true;
+    })().catch((err) => {
+      schemaInitPromise = null;
+      throw err;
+    });
+  }
+  await schemaInitPromise;
+  return true;
+}
+
+export function generateRoomCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) {
+    code += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return code;
+}
+
+export async function createRoom(playerId: string, nickname: string, preferredSeat?: number): Promise<RoomState> {
+  const safeName = nickname.trim().slice(0, 20) || "Bear1";
+  const seat = typeof preferredSeat === "number" && preferredSeat >= 0 && preferredSeat <= 3 ? preferredSeat : 0;
+  const code = generateRoomCode();
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    // Cleanup stale rooms older than 6 hours
+    await sql`DELETE FROM rooms WHERE updated_at < NOW() - INTERVAL '6 hours'`;
+    await sql`
+      INSERT INTO rooms (code, host_player_id, status)
+      VALUES (${code}, ${playerId}, 'lobby')
+    `;
+    await sql`
+      INSERT INTO room_players (room_code, player_id, nickname, seat_index, is_ready, is_host)
+      VALUES (${code}, ${playerId}, ${safeName}, ${seat}, true, true)
+    `;
+    return (await getRoom(code))!;
+  }
+
+  mem.rooms.set(code, { code, hostPlayerId: playerId, status: "lobby", updatedAt: Date.now() });
+  mem.players.set(code, [
+    {
+      playerId,
+      nickname: safeName,
+      seatIndex: seat,
+      isReady: true,
+      isHost: true,
+      lastSeen: new Date().toISOString()
+    }
+  ]);
+  return {
+    code,
+    hostPlayerId: playerId,
+    status: "lobby",
+    players: mem.players.get(code)!,
+    dbConnected: false
+  };
+}
+
+export async function getRoom(code: string): Promise<RoomState | null> {
+  const cleanCode = code.trim().toUpperCase();
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    const rooms = await sql`
+      SELECT code, host_player_id, status FROM rooms WHERE code = ${cleanCode} LIMIT 1
+    `;
+    if (rooms.length === 0) return null;
+
+    // Prune players inactive for > 45 seconds
+    await sql`
+      DELETE FROM room_players
+      WHERE room_code = ${cleanCode} AND last_seen < NOW() - INTERVAL '45 seconds'
+    `;
+
+    const playersRows = await sql`
+      SELECT player_id, nickname, seat_index, is_ready, is_host, last_seen
+      FROM room_players
+      WHERE room_code = ${cleanCode}
+      ORDER BY seat_index ASC
+    `;
+
+    const players: RoomPlayer[] = playersRows.map((r) => ({
+      playerId: String(r.player_id),
+      nickname: String(r.nickname),
+      seatIndex: Number(r.seat_index),
+      isReady: Boolean(r.is_ready),
+      isHost: Boolean(r.is_host),
+      lastSeen: String(r.last_seen)
+    }));
+
+    let hostPlayerId = String(rooms[0].host_player_id);
+    if (players.length > 0 && !players.some((p) => p.playerId === hostPlayerId)) {
+      hostPlayerId = players[0].playerId;
+      await sql`UPDATE rooms SET host_player_id = ${hostPlayerId}, updated_at = NOW() WHERE code = ${cleanCode}`;
+      await sql`UPDATE room_players SET is_host = (player_id = ${hostPlayerId}) WHERE room_code = ${cleanCode}`;
+      players[0].isHost = true;
+    }
+
+    return {
+      code: cleanCode,
+      hostPlayerId,
+      status: (rooms[0].status as RoomState["status"]) ?? "lobby",
+      players,
+      dbConnected: true
+    };
+  }
+
+  const room = mem.rooms.get(cleanCode);
+  if (!room) return null;
+  const now = Date.now();
+  const list = (mem.players.get(cleanCode) ?? []).filter(
+    (p) => !p.lastSeen || now - new Date(p.lastSeen).getTime() < 45000
+  );
+  mem.players.set(cleanCode, list);
+  return {
+    code: cleanCode,
+    hostPlayerId: room.hostPlayerId,
+    status: room.status,
+    players: list,
+    dbConnected: false
+  };
+}
+
+export async function joinRoom(
+  code: string,
+  playerId: string,
+  nickname: string,
+  preferredSeat?: number
+): Promise<{ room: RoomState | null; error?: string }> {
+  const cleanCode = code.trim().toUpperCase();
+  const safeName = nickname.trim().slice(0, 20) || "Bear";
+  const existing = await getRoom(cleanCode);
+  if (!existing) return { room: null, error: "Room not found" };
+
+  const alreadyIn = existing.players.find((p) => p.playerId === playerId);
+  const takenSeats = new Set(existing.players.filter((p) => p.playerId !== playerId).map((p) => p.seatIndex));
+
+  let assignedSeat = alreadyIn?.seatIndex ?? -1;
+  if (typeof preferredSeat === "number" && preferredSeat >= 0 && preferredSeat <= 3 && !takenSeats.has(preferredSeat)) {
+    assignedSeat = preferredSeat;
+  } else if (assignedSeat === -1) {
+    for (let s = 0; s < 4; s++) {
+      if (!takenSeats.has(s)) {
+        assignedSeat = s;
+        break;
+      }
+    }
+  }
+
+  if (assignedSeat === -1) {
+    return { room: null, error: "Room is full (4/4 bears)" };
+  }
+
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    await sql`
+      INSERT INTO room_players (room_code, player_id, nickname, seat_index, is_ready, is_host, last_seen)
+      VALUES (${cleanCode}, ${playerId}, ${safeName}, ${assignedSeat}, ${alreadyIn ? alreadyIn.isReady : true}, ${existing.hostPlayerId === playerId}, NOW())
+      ON CONFLICT (room_code, player_id)
+      DO UPDATE SET nickname = ${safeName}, seat_index = ${assignedSeat}, last_seen = NOW()
+    `;
+    await sql`UPDATE rooms SET updated_at = NOW() WHERE code = ${cleanCode}`;
+    return { room: await getRoom(cleanCode) };
+  }
+
+  const list = mem.players.get(cleanCode) ?? [];
+  const idx = list.findIndex((p) => p.playerId === playerId);
+  const entry: RoomPlayer = {
+    playerId,
+    nickname: safeName,
+    seatIndex: assignedSeat,
+    isReady: idx >= 0 ? list[idx].isReady : true,
+    isHost: existing.hostPlayerId === playerId,
+    lastSeen: new Date().toISOString()
+  };
+  if (idx >= 0) list[idx] = entry;
+  else list.push(entry);
+  list.sort((a, b) => a.seatIndex - b.seatIndex);
+  mem.players.set(cleanCode, list);
+  return { room: await getRoom(cleanCode) };
+}
+
+export async function updateRoomAction(
+  code: string,
+  playerId: string,
+  action: "heartbeat" | "toggle_ready" | "change_seat" | "start_game" | "return_lobby" | "leave",
+  seatIndex?: number
+): Promise<RoomState | null> {
+  const cleanCode = code.trim().toUpperCase();
+  const room = await getRoom(cleanCode);
+  if (!room) return null;
+
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    if (action === "heartbeat") {
+      await sql`UPDATE room_players SET last_seen = NOW() WHERE room_code = ${cleanCode} AND player_id = ${playerId}`;
+    } else if (action === "toggle_ready") {
+      await sql`
+        UPDATE room_players
+        SET is_ready = NOT is_ready, last_seen = NOW()
+        WHERE room_code = ${cleanCode} AND player_id = ${playerId}
+      `;
+    } else if (action === "change_seat" && typeof seatIndex === "number" && seatIndex >= 0 && seatIndex <= 3) {
+      const taken = room.players.some((p) => p.seatIndex === seatIndex && p.playerId !== playerId);
+      if (!taken) {
+        await sql`
+          UPDATE room_players
+          SET seat_index = ${seatIndex}, last_seen = NOW()
+          WHERE room_code = ${cleanCode} AND player_id = ${playerId}
+        `;
+      }
+    } else if (action === "start_game" && room.hostPlayerId === playerId) {
+      await sql`UPDATE rooms SET status = 'playing', updated_at = NOW() WHERE code = ${cleanCode}`;
+    } else if (action === "return_lobby" && room.hostPlayerId === playerId) {
+      await sql`UPDATE rooms SET status = 'lobby', updated_at = NOW() WHERE code = ${cleanCode}`;
+    } else if (action === "leave") {
+      await sql`DELETE FROM room_players WHERE room_code = ${cleanCode} AND player_id = ${playerId}`;
+    }
+    return await getRoom(cleanCode);
+  }
+
+  const list = mem.players.get(cleanCode) ?? [];
+  const me = list.find((p) => p.playerId === playerId);
+  if (me) me.lastSeen = new Date().toISOString();
+  if (action === "toggle_ready" && me) me.isReady = !me.isReady;
+  if (action === "change_seat" && me && typeof seatIndex === "number") {
+    if (!list.some((p) => p.seatIndex === seatIndex && p.playerId !== playerId)) {
+      me.seatIndex = seatIndex;
+      list.sort((a, b) => a.seatIndex - b.seatIndex);
+    }
+  }
+  if (action === "start_game" && room.hostPlayerId === playerId) {
+    const r = mem.rooms.get(cleanCode);
+    if (r) r.status = "playing";
+  }
+  if (action === "return_lobby" && room.hostPlayerId === playerId) {
+    const r = mem.rooms.get(cleanCode);
+    if (r) r.status = "lobby";
+  }
+  if (action === "leave") {
+    mem.players.set(cleanCode, list.filter((p) => p.playerId !== playerId));
+  }
+  return await getRoom(cleanCode);
+}
+
+export async function pushSignal(
+  roomCode: string,
+  fromPlayerId: string,
+  toPlayerId: string,
+  signalType: "offer" | "answer" | "ice",
+  payload: unknown
+): Promise<void> {
+  const cleanCode = roomCode.trim().toUpperCase();
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    await sql`DELETE FROM webrtc_signals WHERE created_at < NOW() - INTERVAL '10 minutes'`;
+    await sql`
+      INSERT INTO webrtc_signals (room_code, from_player_id, to_player_id, signal_type, payload)
+      VALUES (${cleanCode}, ${fromPlayerId}, ${toPlayerId}, ${signalType}, ${JSON.stringify(payload)}::jsonb)
+    `;
+    return;
+  }
+
+  mem.signals.push({
+    id: mem.nextSignalId++,
+    roomCode: cleanCode,
+    fromPlayerId,
+    toPlayerId,
+    signalType,
+    payload,
+    createdAt: new Date().toISOString()
+  });
+  if (mem.signals.length > 500) {
+    mem.signals = mem.signals.slice(-250);
+  }
+}
+
+export async function pullSignals(
+  roomCode: string,
+  toPlayerId: string,
+  afterId: number
+): Promise<SignalMessage[]> {
+  const cleanCode = roomCode.trim().toUpperCase();
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    const rows = await sql`
+      SELECT id, room_code, from_player_id, to_player_id, signal_type, payload, created_at
+      FROM webrtc_signals
+      WHERE room_code = ${cleanCode}
+        AND to_player_id = ${toPlayerId}
+        AND id > ${afterId}
+      ORDER BY id ASC
+      LIMIT 60
+    `;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      roomCode: String(r.room_code),
+      fromPlayerId: String(r.from_player_id),
+      toPlayerId: String(r.to_player_id),
+      signalType: r.signal_type as SignalMessage["signalType"],
+      payload: r.payload,
+      createdAt: String(r.created_at)
+    }));
+  }
+
+  return mem.signals.filter(
+    (s) => s.roomCode === cleanCode && s.toPlayerId === toPlayerId && s.id > afterId
+  );
+}
+
+export async function getLeaderboard(limit = 15): Promise<{ entries: LeaderboardEntry[]; dbConnected: boolean }> {
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    const rows = await sql`
+      SELECT id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at
+      FROM leaderboard_runs
+      ORDER BY time_ms ASC, created_at DESC
+      LIMIT ${limit}
+    `;
+    return {
+      dbConnected: true,
+      entries: rows.map((r) => ({
+        id: Number(r.id),
+        roomCode: r.room_code ? String(r.room_code) : null,
+        mode: (r.mode === "coop" ? "coop" : "solo") as "solo" | "coop",
+        teamNames: Array.isArray(r.team_names) ? r.team_names.map(String) : [],
+        timeMs: Number(r.time_ms),
+        popsCount: Number(r.pops_count),
+        playerCount: Number(r.player_count),
+        createdAt: String(r.created_at)
+      }))
+    };
+  }
+
+  const sorted = [...mem.leaderboard].sort((a, b) => a.timeMs - b.timeMs).slice(0, limit);
+  return { entries: sorted, dbConnected: false };
+}
+
+export async function recordLeaderboardRun(input: {
+  roomCode?: string | null;
+  mode: "solo" | "coop";
+  teamNames: string[];
+  timeMs: number;
+  popsCount: number;
+  playerCount: number;
+}): Promise<LeaderboardEntry> {
+  const cleanNames = input.teamNames.slice(0, 4).map((n) => n.trim().slice(0, 20) || "Bear");
+  const safeTime = Math.max(5000, Math.min(3600000, Math.floor(input.timeMs)));
+  const safePops = Math.max(0, Math.min(999, Math.floor(input.popsCount)));
+  const safeCount = Math.max(1, Math.min(4, Math.floor(input.playerCount)));
+  const isNeon = await ensureSchema();
+  const sql = getSql();
+
+  if (isNeon && sql) {
+    const rows = await sql`
+      INSERT INTO leaderboard_runs (room_code, mode, team_names, time_ms, pops_count, player_count)
+      VALUES (${input.roomCode ?? null}, ${input.mode}, ${JSON.stringify(cleanNames)}::jsonb, ${safeTime}, ${safePops}, ${safeCount})
+      RETURNING id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at
+    `;
+    const r = rows[0];
+    return {
+      id: Number(r.id),
+      roomCode: r.room_code ? String(r.room_code) : null,
+      mode: r.mode === "coop" ? "coop" : "solo",
+      teamNames: Array.isArray(r.team_names) ? r.team_names.map(String) : cleanNames,
+      timeMs: Number(r.time_ms),
+      popsCount: Number(r.pops_count),
+      playerCount: Number(r.player_count),
+      createdAt: String(r.created_at)
+    };
+  }
+
+  const entry: LeaderboardEntry = {
+    id: mem.nextRunId++,
+    roomCode: input.roomCode ?? null,
+    mode: input.mode,
+    teamNames: cleanNames,
+    timeMs: safeTime,
+    popsCount: safePops,
+    playerCount: safeCount,
+    createdAt: new Date().toISOString()
+  };
+  mem.leaderboard.push(entry);
+  return entry;
+}

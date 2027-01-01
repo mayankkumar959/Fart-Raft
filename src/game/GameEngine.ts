@@ -4,6 +4,7 @@ import type { GameEventPacket, NetPacket, PlayerInputPacket, WebRTCManager, Worl
 import { ParticleSystem } from "./ParticleSystem";
 import { buildRaftRig, type RaftRig } from "./RaftBuilder";
 import { SoundEngine } from "./SoundEngine";
+import { fartStrengthForSpeed, isFartStrength, type FartStrength } from "./fartSamples";
 import { freshBoost, stepBoost, type BoostState } from "./boost";
 import { buildTrackScene, type TrackSceneRig } from "./TrackBuilder";
 import {
@@ -390,7 +391,7 @@ export class GameEngine {
 
   private applyRemoteEvent(ev: GameEventPacket): void {
     if (ev.event === "fart" && isRaftSeat(ev.seatIndex)) {
-      this.triggerBearFartVisuals(ev.seatIndex, ev.variant);
+      this.triggerBearFartVisuals(ev.seatIndex, ev.variant, isFartStrength(ev.fartStrength) ? ev.fartStrength : undefined);
     } else if (ev.event === "pop") {
       this.sound.playRaftPop();
       this.particles.spawnPopExplosion(ev.x ?? this.rx, ev.z ?? this.rz);
@@ -486,7 +487,7 @@ export class GameEngine {
     }
   }
 
-  private triggerBearFartVisuals(seatIndex: number, forcedVariant?: number): number {
+  private triggerBearFartVisuals(seatIndex: number, forcedVariant?: number, forcedStrength?: FartStrength): number {
     const { x: ox, y: oz } = this.raftRig.bears[seatIndex].outwardLocal;
     const cosA = Math.cos(this.raftAngle);
     const sinA = Math.sin(this.raftAngle);
@@ -500,7 +501,8 @@ export class GameEngine {
 
     const boosting = this.seatBoost[this.mode === "solo" ? 0 : seatIndex]?.active ?? false;
     this.cameraShake = Math.max(this.cameraShake, boosting ? 0.20 : 0.14);
-    return this.sound.playFart(seatIndex, boosting ? 1.1 : 0.95, forcedVariant);
+    const strength = forcedStrength ?? fartStrengthForSpeed(Math.hypot(this.vx, this.vz), boosting);
+    return this.sound.playFart(seatIndex, strength, forcedVariant);
   }
 
   private getSeatName(seatIndex: number): string {
@@ -710,9 +712,10 @@ export class GameEngine {
 
         if (this.seatFartCooldown[s] <= 0) {
           this.seatFartCooldown[s] = 0.24;
-          const variant = this.triggerBearFartVisuals(s);
+          const fartStrength = fartStrengthForSpeed(Math.hypot(this.vx, this.vz), boosts[s]);
+          const variant = this.triggerBearFartVisuals(s, undefined, fartStrength);
           if (this.mode === "coop" && this.isHost) {
-            this.webrtc?.broadcast({ type: "event", event: "fart", seatIndex: s, variant });
+            this.webrtc?.broadcast({ type: "event", event: "fart", seatIndex: s, variant, fartStrength });
           }
         }
       } else {

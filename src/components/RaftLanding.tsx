@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useState } from "react";
-import { ArrowRight, ChevronDown, Mic, Play, Trophy, Users, Waves } from "lucide-react";
+import { ArrowRight, ChevronDown, Flag, Mic, Play, Trophy, Users, Waves } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS } from "@/lib/types";
 import { COURSE_OPTIONS, courseDetails } from "@/game/levels/catalog";
 import type { CourseId } from "@/lib/courseIds";
@@ -59,15 +59,19 @@ export function RaftLanding(props: RaftLandingProps) {
 
         <section className={styles.hero} aria-labelledby="raft-title">
           <div className={styles.intro}>
+            <div className={styles.eyebrow}><Flag size={14} aria-hidden="true" /> 9 rivers · 1 ridiculous raft</div>
             <h1 id="raft-title" className={styles.title}>Fart <span>Raft</span></h1>
-            <p className={styles.tagline}>Steer together.<br />Try to stay afloat.</p>
-            <p className={styles.description}>Get your crew through a river full of spikes, swinging gates and crushers. Your only engine? Team-powered toots.</p>
+            <p className={styles.tagline}>Big toots.<br />Bigger teamwork.</p>
+            <p className={styles.description}>Race through wild rivers with your friends, dodge traps and blast your way to the finish.</p>
             <ul className={styles.features} aria-label="Game features">
               <li><Users size={16} aria-hidden="true" /> {MIN_COOP_PLAYERS}–{MAX_COOP_PLAYERS} players</li>
               <li><Mic size={16} aria-hidden="true" /> Voice chat</li>
+              <li><Flag size={16} aria-hidden="true" /> 9 courses</li>
             </ul>
 
+          </div>
             <div className={styles.controls}>
+              <div className={styles.cardHead}><strong>Ready to raft?</strong><span>Solo or with friends</span></div>
               <form onSubmit={(event) => { event.preventDefault(); if (!props.loading) props.onCreateRoom(); }}>
                 <div className={styles.identity}>
                   <label>
@@ -102,11 +106,17 @@ export function RaftLanding(props: RaftLandingProps) {
                   </select>
                   <p>{courseDetails(props.selectedCourseId).lobbyDescription}</p>
                 </label>
-                <button type="submit" className={styles.create} disabled={props.loading}>
-                  Create Co-op Room <ArrowRight size={20} aria-hidden="true" />
-                </button>
+                <div className={styles.launchActions}>
+                  <button type="submit" className={styles.create} disabled={props.loading}>
+                    <Users size={18} aria-hidden="true" /> Create Co-op <ArrowRight size={17} aria-hidden="true" />
+                  </button>
+                  <button type="button" className={styles.solo} disabled={props.loading} onClick={props.onPlaySolo}>
+                    <Play size={17} aria-hidden="true" /> Play Solo
+                  </button>
+                </div>
               </form>
 
+              <div className={styles.joinDivider}><span>Have an invite code?</span></div>
               <form className={styles.join} onSubmit={(event) => {
                 event.preventDefault();
                 if (!props.loading && joinCode.length === 6) props.onJoinRoom(joinCode);
@@ -127,18 +137,15 @@ export function RaftLanding(props: RaftLandingProps) {
               {props.error && <p className={styles.error} role="alert">{props.error}</p>}
 
               <div className={styles.quickActions}>
-                <button type="button" disabled={props.loading} onClick={props.onPlaySolo}>
-                  <Play size={15} aria-hidden="true" /> Play Solo
-                </button>
                 <details>
                   <summary>How to play <ChevronDown size={15} aria-hidden="true" /></summary>
                   <p>On a phone, steer with left/right arrows or Gyro, use up/down on the right and Boost above the crew. On a keyboard, press Space to thrust, A/D to turn, S to brake and B for boost. Use voice chat in co-op.</p>
                 </details>
               </div>
             </div>
-          </div>
 
           <div className={styles.art}>
+            <div className={styles.riverBadge}><Waves size={21} aria-hidden="true" /><span>TOOT<br />TO THE TOP!</span></div>
             <Image
               src="/raft-crew.webp"
               alt="Six colorful bears in a round inflatable raft on blue water"
@@ -147,6 +154,7 @@ export function RaftLanding(props: RaftLandingProps) {
               sizes="(max-width: 760px) 85vw, 48vw"
               preload
             />
+            <div className={styles.artCaption}><span className={styles.onlineDot} /> THE CREW IS READY <span>·</span> MAKE A SPLASH</div>
           </div>
         </section>
 

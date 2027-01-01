@@ -37,6 +37,7 @@ export interface GameEventPacket {
   event: "fart" | "pop" | "checkpoint" | "finish" | "reset";
   seatIndex?: number;
   variant?: number;
+  fartStrength?: import("@/game/fartSamples").FartStrength;
   x?: number;
   z?: number;
   checkpointIndex?: number;

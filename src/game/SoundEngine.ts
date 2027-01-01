@@ -1,4 +1,12 @@
 import { generateFartPCM } from "./fartSfx";
+import { FART_CLIPS, fartPlaybackProfile, type FartStrength } from "./fartSamples";
+
+interface PlayingFart {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+  strength: FartStrength;
+  endAt: number;
+}
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -8,6 +16,34 @@ export class SoundEngine {
   private ambientGain: GainNode | null = null;
   private fartBus: DynamicsCompressorNode | null = null;
   private fartBufferCache = new Map<string, AudioBuffer>();
+  private recordedClips = new Map<string, AudioBuffer>();
+  private playingFarts = new Map<number, PlayingFart>();
+  private sampleRequests = new Map<string, Promise<ArrayBuffer | null>>();
+  private decoding = false;
+
+  constructor() {
+    // Fetch small, locally hosted, CC0 samples; don't create an AudioContext until
+    // the player actually interacts. The procedural sound remains a network fallback.
+    if (typeof window !== "undefined") {
+      for (const clip of Object.values(FART_CLIPS).flat()) {
+        this.sampleRequests.set(clip, fetch("/audio/" + clip + ".mp3")
+          .then(res => res.ok ? res.arrayBuffer() : null).catch(() => null));
+      }
+    }
+  }
+
+  private preloadRecordedSamples(): void {
+    const ctx = this.ctx;
+    if (!ctx || this.decoding) return;
+    this.decoding = true;
+    for (const [clip, request] of this.sampleRequests) {
+      void request.then(async data => {
+        if (!data || this.ctx !== ctx || ctx.state === "closed") return;
+        const buffer = await ctx.decodeAudioData(data.slice(0));
+        if (this.ctx === ctx) this.recordedClips.set(clip, buffer);
+      }).catch(() => {});
+    }
+  }
   private readonly seatPitches = [0.82, 0.96, 1.08, 1.26, 0.9, 1.17];
   private lastFartAt = this.seatPitches.map(() => -Infinity);
 
@@ -22,12 +58,13 @@ export class SoundEngine {
       this.masterGain.connect(this.ctx.destination);
       // Limit simultaneous six-seat SFX without touching LiveKit voice audio.
       this.fartBus = this.ctx.createDynamicsCompressor();
-      this.fartBus.threshold.value = -21;
+      this.fartBus.threshold.value = -15;
       this.fartBus.knee.value = 14;
       this.fartBus.ratio.value = 4;
       this.fartBus.attack.value = 0.004;
       this.fartBus.release.value = 0.12;
       this.fartBus.connect(this.masterGain);
+      this.preloadRecordedSamples();
     }
     if (this.ctx.state === "suspended") {
       void this.ctx.resume().catch(() => {});
@@ -44,6 +81,10 @@ export class SoundEngine {
     this.ambientGain = null;
     this.fartBus = null;
     this.fartBufferCache.clear();
+    this.recordedClips.clear();
+    this.playingFarts.clear();
+    this.sampleRequests.clear();
+    this.decoding = false;
     this.lastFartAt.fill(-Infinity);
     this.ambientStarted = false;
   }
@@ -97,36 +138,55 @@ export class SoundEngine {
     src.start();
   }
 
-  /**
-   * A tap gives a short airy puff. Existing repeated host fart-events create a
-   * longer fluttering sequence while held, with a fading tail on release.
+  /** Authentic recorded effects, with speed-dependent timbre and loudness.
+   * Avoid retriggering a clip every particle tick; transition immediately on boost.
    */
-  public playFart(seatIndex: number, intensity = 1.0, forcedVariant?: number): number {
+  public playFart(seatIndex: number, strength: FartStrength = "soft", forcedVariant?: number): number {
     const variant = Number.isInteger(forcedVariant) && forcedVariant! >= 0 && forcedVariant! < 6
       ? forcedVariant! : Math.floor(Math.random() * 6);
     this.unlock();
     if (!this.ctx || !this.masterGain || !this.fartBus || this.muted) return variant;
     const now = this.ctx.currentTime;
     const idx = Math.max(0, Math.min(this.seatPitches.length - 1, seatIndex));
+    const previous = this.playingFarts.get(idx);
+    if (previous && previous.endAt > now + 0.045) {
+      if (previous.strength === strength) return variant;
+      // Changing from slow/fast to boost should sound immediate, not wait for the old clip.
+      previous.gain.gain.cancelScheduledValues(now);
+      previous.gain.gain.setTargetAtTime(0, now, 0.018);
+      try { previous.src.stop(now + 0.072); } catch {}
+    }
+
     const elapsed = now - this.lastFartAt[idx];
-    if (elapsed < 0.14) return variant;
-    const continued = elapsed <= 0.40;
+    if (!previous && elapsed < 0.13) return variant;
+    const continued = elapsed <= 1.5;
     this.lastFartAt[idx] = now;
-    const key = `${idx}:${variant}:${Number(continued)}`;
-    let buffer = this.fartBufferCache.get(key);
+    const profile = fartPlaybackProfile(strength, variant, this.seatPitches[idx]);
+    let buffer = this.recordedClips.get(profile.clip);
+    const recorded = Boolean(buffer);
     if (!buffer) {
-      const pcm = generateFartPCM(this.ctx.sampleRate, this.seatPitches[idx], variant, continued, (idx + 1) * 997 + variant * 71 + Number(continued));
-      buffer = this.ctx.createBuffer(1, pcm.length, this.ctx.sampleRate);
-      buffer.getChannelData(0).set(pcm);
-      this.fartBufferCache.set(key, buffer);
+      const key = `${idx}:${variant}:${Number(continued)}:${strength}`;
+      buffer = this.fartBufferCache.get(key);
+      if (!buffer) {
+        const pcm = generateFartPCM(this.ctx.sampleRate, this.seatPitches[idx], variant, continued, (idx + 1) * 997 + variant * 71 + Number(continued));
+        buffer = this.ctx.createBuffer(1, pcm.length, this.ctx.sampleRate);
+        buffer.getChannelData(0).set(pcm);
+        this.fartBufferCache.set(key, buffer);
+      }
     }
     const src = this.ctx.createBufferSource();
     const gain = this.ctx.createGain();
     src.buffer = buffer;
-    gain.gain.value = Math.max(0, Math.min(0.36, 0.28 * intensity));
+    src.playbackRate.value = recorded ? profile.rate : strength === "boost" ? 0.83 : strength === "fast" ? 1.12 : 1;
+    gain.gain.value = profile.gain;
     src.connect(gain);
     gain.connect(this.fartBus);
-    src.onended = () => { src.disconnect(); gain.disconnect(); };
+    const playing = { src, gain, strength, endAt: now + buffer.duration / src.playbackRate.value };
+    this.playingFarts.set(idx, playing);
+    src.onended = () => {
+      src.disconnect(); gain.disconnect();
+      if (this.playingFarts.get(idx) === playing) this.playingFarts.delete(idx);
+    };
     src.start(now);
     return variant;
   }

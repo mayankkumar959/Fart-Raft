@@ -240,6 +240,12 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
     <div className={styles.touch} aria-label="Touch controls" onContextMenu={event => event.preventDefault()}>
       {notice && !settingsOpen && <p className={styles.touchNotice} role="status">{notice}</p>}
       <div className={styles.leftControls}>
+        {mode === "solo" && (
+          <div className={styles.spinPad} role="group" aria-label="Spin raft">
+            {control("turnLeft", "Spin left", <RotateCcw aria-hidden />)}
+            {control("turnRight", "Spin right", <RotateCw aria-hidden />)}
+          </div>
+        )}
         {steering === "manual" ? (
           <div className={styles.turnPad} role="group" aria-label="Left and right steering">
             {control(mode === "solo" ? "left" : "turnLeft", mode === "solo" ? "Move left" : "Turn left", <ArrowLeft aria-hidden />)}
@@ -248,12 +254,6 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
         ) : (
           <div className={styles.tiltMeter} role="status" aria-label="Tilt steering direction" data-tilt={tilt}>
             <span data-lit={tilt < 0}>‹</span><span> TILT </span><span data-lit={tilt > 0}>›</span>
-          </div>
-        )}
-        {mode === "solo" && (
-          <div className={styles.spinPad} role="group" aria-label="Spin raft">
-            {control("turnLeft", "Spin left", <RotateCcw aria-hidden />)}
-            {control("turnRight", "Spin right", <RotateCw aria-hidden />)}
           </div>
         )}
       </div>

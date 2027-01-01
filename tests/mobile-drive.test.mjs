@@ -82,3 +82,17 @@ test('only up/down arrows are needed: solo reverse and chord brake, co-op thrust
   const drive = composeTouchInput("coop",new Set(["forward","boost","turnLeft"]),null);
   assert(drive.thrust && drive.boost && drive.turn===1);
 });
+
+test('real sample selection varies by boat speed and boost with stepped loudness', async () => {
+  const { fartStrengthForSpeed, fartPlaybackProfile, FART_CLIPS } = await import('../src/game/fartSamples.ts');
+  assert.equal(fartStrengthForSpeed(1,false),'soft');
+  assert.equal(fartStrengthForSpeed(9,false),'fast');
+  assert.equal(fartStrengthForSpeed(0,true),'boost');
+  const profiles=['soft','fast','boost'].map(strength=>fartPlaybackProfile(strength, 0, 1));
+  assert(profiles[0].gain < profiles[1].gain && profiles[1].gain < profiles[2].gain);
+  assert.equal(new Set(profiles.map(p=>p.clip)).size,3);
+  const { statSync } = await import('node:fs');
+  for (const clip of Object.values(FART_CLIPS).flat()) {
+    assert(statSync(new URL('../public/audio/'+clip+'.mp3', import.meta.url)).size > 2000);
+  }
+});

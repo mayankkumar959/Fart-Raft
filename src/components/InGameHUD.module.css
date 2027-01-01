@@ -285,3 +285,17 @@
   .rightTools .voiceButton { width: auto; min-width: 82px; height: 44px; padding: 0 7px; gap: 4px; }
   .voiceLabel { font-size: 10px; line-height: 1.1; }
 }
+
+/* Primary navigation arrows share one baseline in solo, co-op, and gyro mode.
+   Secondary spin sits above the left pair, boost stays above the right pair. */
+@media (pointer: coarse), (any-pointer: coarse) and (hover: none) {
+  .touch { position: relative; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; }
+  .leftControls, .actionPad { align-self: end; }
+  .turnPad, .mainActions { align-items: center; }
+  .tiltMeter { height: 54px; }
+  .boostDock { top: auto; bottom: 60px; right: 0; }
+}
+@media (pointer: coarse) and (orientation: landscape) {
+  .tiltMeter { height: 46px; }
+  .boostDock { top: auto; bottom: 52px; }
+}

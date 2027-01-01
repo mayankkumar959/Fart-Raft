@@ -1,4 +1,7 @@
-export type BearColorKey = "black" | "blue" | "orange" | "green";
+export const MIN_COOP_PLAYERS = 2;
+export const SOLO_SEATS = 4;
+
+export type BearColorKey = "black" | "blue" | "orange" | "green" | "purple" | "pink";
 
 export interface BearSlotMeta {
   seatIndex: number;
@@ -46,8 +49,32 @@ export const BEAR_SLOTS: BearSlotMeta[] = [
     accentHex: "#79c94b",
     bellyHex: "#b7e88b",
     defaultName: "Potato"
+  },
+  {
+    seatIndex: 4,
+    key: "purple",
+    label: "Plum Bear",
+    bodyHex: "#7957c8",
+    accentHex: "#c0a8f4",
+    bellyHex: "#e5d9ff",
+    defaultName: "Plum"
+  },
+  {
+    seatIndex: 5,
+    key: "pink",
+    label: "Peach Bear",
+    bodyHex: "#d65487",
+    accentHex: "#ff9fbc",
+    bellyHex: "#ffd9e9",
+    defaultName: "Peach"
   }
 ];
+
+export const MAX_COOP_PLAYERS = BEAR_SLOTS.length;
+
+export function isRaftSeat(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value < MAX_COOP_PLAYERS;
+}
 
 export interface RoomPlayer {
   playerId: string;

@@ -1,6 +1,6 @@
-# Fart Raft — 4-Player Co-op
+# Fart Raft — 2–6 Player Co-op
 
-A 3D cartoon 4-player co-op inflatable-raft obstacle course built with **Next.js (App Router)**, **Three.js**, **TypeScript**, **Tailwind CSS**, **LiveKit Voice Chat & P2P Multiplayer**, and **Neon PostgreSQL**, with **Vercel** configuration.
+A 3D cartoon 2–6 player co-op inflatable-raft obstacle course built with **Next.js (App Router)**, **Three.js**, **TypeScript**, **Tailwind CSS**, **LiveKit Voice Chat & P2P Multiplayer**, and **Neon PostgreSQL**, with **Vercel** configuration.
 
 ## Features
 - **Co-op Raft Physics**: 4 chubby 3D bears seated at 90° around an inflatable raft — farting blasts toxic neon-green gas clouds outward and propels the raft in the opposite direction!
@@ -33,6 +33,10 @@ Open [http://localhost:3000](http://localhost:3000).
 2. Import the repository in [Vercel](https://vercel.com/new).
 3. Add Environment Variable: `DATABASE_URL` = your Neon Postgres connection string.
 4. Deploy and check `/api/health` reports `neon-postgres`. Co-op rooms and signaling need the shared database on Vercel. Local testing can use the single-process memory store.
+
+## Sharing a room
+
+On the homepage, choose **Create Co-op Room** and then **Copy Invite**. Friends can open that link to join the same room. The host can launch with 2–6 players. Solo practice keeps its four-seat controls.
 
 ## Voice chat setup
 

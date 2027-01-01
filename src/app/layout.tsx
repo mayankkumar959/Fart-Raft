@@ -9,9 +9,9 @@ const fredoka = Fredoka({
 });
 
 export const metadata: Metadata = {
-  title: "Fart Raft — 4-Player Co-op",
+  title: "Fart Raft — 2–6 Player Co-op",
   description:
-    "Hilarious 3D 4-player co-op fart-propelled inflatable raft obstacle course with live WebRTC voice chat, Neon PostgreSQL leaderboard, and chaotic physics!"
+    "Hilarious 3D 2–6 player co-op fart-propelled inflatable raft obstacle course with LiveKit voice chat, Neon PostgreSQL leaderboard, and chaotic physics!"
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS room_players (
   room_code VARCHAR(8) NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
   player_id VARCHAR(64) NOT NULL,
   nickname VARCHAR(24) NOT NULL,
-  seat_index SMALLINT NOT NULL CHECK (seat_index >= 0 AND seat_index <= 3),
+  seat_index SMALLINT NOT NULL CONSTRAINT room_players_six_seats CHECK (seat_index BETWEEN 0 AND 5),
   is_ready BOOLEAN NOT NULL DEFAULT FALSE,
   is_host BOOLEAN NOT NULL DEFAULT FALSE,
   last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),

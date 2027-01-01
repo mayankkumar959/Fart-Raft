@@ -68,6 +68,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ co
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });
     }
+    if (action === "start_game" && room.status !== "playing") {
+      return NextResponse.json({ error: "The host can launch once at least two players are in the room." }, { status: 409 });
+    }
     return NextResponse.json({ room });
   } catch (err) {
     console.error("PATCH /api/rooms/[code] error:", err);

@@ -14,7 +14,7 @@ import {
   Volume2,
   ArrowRight
 } from "lucide-react";
-import { BEAR_SLOTS, type RoomState } from "@/lib/types";
+import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, type RoomState } from "@/lib/types";
 import type { GamePeerState } from "@/lib/webrtc";
 import { LeaderboardPanel } from "./LeaderboardPanel";
 
@@ -50,19 +50,22 @@ interface LobbyOverlayProps {
 export function LobbyOverlay(props: LobbyOverlayProps) {
   const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
+  const [showInvite, setShowInvite] = useState(false);
 
   const isHost = props.room?.hostPlayerId === props.localPlayerId;
   const me = props.room?.players.find((p) => p.playerId === props.localPlayerId);
 
+  const inviteUrl = props.room ? `${window.location.origin}/?room=${props.room.code}` : "";
+  const canLaunch = (props.room?.players.length ?? 0) >= MIN_COOP_PLAYERS;
+
   const copyInvite = async () => {
-    if (!props.room) return;
-    const url = `${window.location.origin}/?room=${props.room.code}`;
+    if (!inviteUrl) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Fallback
+      setShowInvite(true);
     }
   };
 
@@ -75,7 +78,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
           <div className="flex items-center justify-between gap-3 mb-5">
             <div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-lime-400 border-2 border-slate-900 text-xs font-extrabold uppercase tracking-wider mb-2">
-                <Sparkles className="w-3.5 h-3.5" /> 4-Player Co-op Physics Chaos
+                <Sparkles className="w-3.5 h-3.5" /> 2–6 Player Co-op
               </div>
               <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 leading-none">
                 Fart <span className="text-sky-500">Raft</span>
@@ -115,7 +118,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
                     Pick Your Bear Seat
                   </label>
-                  <div className="grid grid-cols-4 gap-2">
+                  <div className="grid grid-cols-3 gap-2">
                     {BEAR_SLOTS.map((slot) => {
                       const selected = props.preferredSeat === slot.seatIndex;
                       return (
@@ -236,11 +239,19 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                 </div>
               </div>
 
-              {/* 4 Bear Seats Roster */}
+              {showInvite && (
+                <label className="block text-xs font-bold text-slate-600">
+                  Room invite link
+                  <input readOnly value={inviteUrl} onFocus={(event) => event.target.select()}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900" />
+                </label>
+              )}
+
+              {/* Crew roster */}
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                    Raft Crew ({props.room.players.length}/4 Players) — Click an empty seat to swap
+                    Raft Crew ({props.room.players.length}/{MAX_COOP_PLAYERS} Players) — Click an empty seat to swap
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -371,10 +382,11 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                   <button
                     type="button"
                     onClick={props.onStartCoopGame}
-                    className="cartoon-btn flex-1 py-4 rounded-2xl bg-lime-400 hover:bg-lime-300 border-[3px] border-slate-900 text-slate-950 font-extrabold text-lg flex items-center justify-center gap-2"
+                    disabled={!canLaunch}
+                    className="cartoon-btn flex-1 py-4 rounded-2xl bg-lime-400 hover:bg-lime-300 disabled:opacity-50 border-[3px] border-slate-900 text-slate-950 font-extrabold text-lg flex items-center justify-center gap-2"
                   >
                     <Play className="w-5 h-5 fill-slate-950" />
-                    LAUNCH RAFT ({props.room.players.length} PLAYER{props.room.players.length > 1 ? "S" : ""})
+                    {canLaunch ? `LAUNCH RAFT (${props.room.players.length} PLAYERS)` : "INVITE AT LEAST ONE FRIEND"}
                   </button>
                 ) : (
                   <button

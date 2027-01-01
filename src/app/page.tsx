@@ -259,6 +259,11 @@ export default function HomePage() {
         window.history.replaceState({}, "", "/");
         return;
       }
+      if (!res.ok && action === "start_game") {
+        const result = await res.json();
+        setError(result.error || "Could not launch the raft.");
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
         if (data.room) {

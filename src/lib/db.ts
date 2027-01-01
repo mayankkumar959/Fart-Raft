@@ -1,5 +1,5 @@
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
-import type { LeaderboardEntry, RoomPlayer, RoomState, SignalMessage } from "./types";
+import { MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, isRaftSeat, type LeaderboardEntry, type RoomPlayer, type RoomState, type SignalMessage } from "./types";
 
 let sqlClient: NeonQueryFunction<false, false> | null = null;
 let schemaInitialized = false;
@@ -58,12 +58,28 @@ export async function ensureSchema(): Promise<boolean> {
           room_code VARCHAR(8) NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
           player_id VARCHAR(64) NOT NULL,
           nickname VARCHAR(24) NOT NULL,
-          seat_index SMALLINT NOT NULL CHECK (seat_index >= 0 AND seat_index <= 3),
+          seat_index SMALLINT NOT NULL CONSTRAINT room_players_six_seats CHECK (seat_index BETWEEN 0 AND 5),
           is_ready BOOLEAN NOT NULL DEFAULT FALSE,
           is_host BOOLEAN NOT NULL DEFAULT FALSE,
           last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY (room_code, player_id)
         )
+      `;
+      // Existing deployments used PostgreSQL's default name for the four-seat check.
+      await sql`
+        DO $$
+        BEGIN
+          PERFORM pg_advisory_xact_lock(hashtextextended('fart-raft-six-seat-migration', 0));
+          IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = 'room_players'::regclass AND conname = 'room_players_seat_index_check'
+          ) THEN
+            ALTER TABLE room_players
+              DROP CONSTRAINT room_players_seat_index_check,
+              ADD CONSTRAINT room_players_six_seats CHECK (seat_index BETWEEN 0 AND 5);
+          END IF;
+        END
+        $$
       `;
       await sql`
         CREATE TABLE IF NOT EXISTS webrtc_signals (
@@ -117,7 +133,7 @@ export function generateRoomCode(): string {
 
 export async function createRoom(playerId: string, nickname: string, preferredSeat?: number): Promise<RoomState> {
   const safeName = nickname.trim().slice(0, 20) || "Bear1";
-  const seat = typeof preferredSeat === "number" && preferredSeat >= 0 && preferredSeat <= 3 ? preferredSeat : 0;
+  const seat = isRaftSeat(preferredSeat) ? preferredSeat : 0;
   const code = generateRoomCode();
   const isNeon = await ensureSchema();
   const sql = getSql();
@@ -233,40 +249,57 @@ export async function joinRoom(
   const existing = await getRoom(cleanCode);
   if (!existing) return { room: null, error: "Room not found" };
 
-  const alreadyIn = existing.players.find((p) => p.playerId === playerId);
-  const takenSeats = new Set(existing.players.filter((p) => p.playerId !== playerId).map((p) => p.seatIndex));
-
-  let assignedSeat = alreadyIn?.seatIndex ?? -1;
-  if (typeof preferredSeat === "number" && preferredSeat >= 0 && preferredSeat <= 3 && !takenSeats.has(preferredSeat)) {
-    assignedSeat = preferredSeat;
-  } else if (assignedSeat === -1) {
-    for (let s = 0; s < 4; s++) {
-      if (!takenSeats.has(s)) {
-        assignedSeat = s;
-        break;
-      }
-    }
-  }
-
-  if (assignedSeat === -1) {
-    return { room: null, error: "Room is full (4/4 bears)" };
-  }
-
-  const isNeon = await ensureSchema();
+  const requestedSeat = isRaftSeat(preferredSeat) ? preferredSeat : null;
+  const full = { room: null, error: `Room is full (${MAX_COOP_PLAYERS}/${MAX_COOP_PLAYERS} players)` };
   const sql = getSql();
-
-  if (isNeon && sql) {
-    await sql`
-      INSERT INTO room_players (room_code, player_id, nickname, seat_index, is_ready, is_host, last_seen)
-      VALUES (${cleanCode}, ${playerId}, ${safeName}, ${assignedSeat}, ${alreadyIn ? alreadyIn.isReady : true}, ${existing.hostPlayerId === playerId}, NOW())
-      ON CONFLICT (room_code, player_id)
-      DO UPDATE SET nickname = ${safeName}, seat_index = ${assignedSeat}, last_seen = NOW()
-    `;
-    await sql`UPDATE rooms SET updated_at = NOW() WHERE code = ${cleanCode}`;
+  if (sql) {
+    // Serialize seat claims and swaps in each room. Each statement sees committed changes
+    // from the previous lock holder, including simultaneous joins from a shared invite.
+    const [, rows] = await sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text, 0))`,
+      sql`
+        INSERT INTO room_players (room_code, player_id, nickname, seat_index, is_ready, is_host)
+        SELECT room.code, ${playerId}, ${safeName}, chosen.seat, TRUE, room.host_player_id = ${playerId}
+        FROM rooms AS room
+        LEFT JOIN room_players AS current_player
+          ON current_player.room_code = room.code AND current_player.player_id = ${playerId}
+        CROSS JOIN LATERAL (
+          SELECT seat
+          FROM generate_series(0, ${MAX_COOP_PLAYERS - 1}::integer) AS available(seat)
+          WHERE NOT EXISTS (
+            SELECT 1 FROM room_players AS occupant
+            WHERE occupant.room_code = room.code AND occupant.seat_index = seat
+              AND occupant.player_id <> ${playerId}
+          )
+          ORDER BY CASE
+            WHEN seat = ${requestedSeat}::integer THEN 0
+            WHEN seat = current_player.seat_index THEN 1
+            ELSE 2
+          END, seat
+          LIMIT 1
+        ) AS chosen
+        WHERE room.code = ${cleanCode}
+          AND (current_player.player_id IS NOT NULL OR (
+            SELECT count(*) FROM room_players WHERE room_code = room.code
+          ) < ${MAX_COOP_PLAYERS})
+        ON CONFLICT (room_code, player_id)
+          DO UPDATE SET nickname = EXCLUDED.nickname, seat_index = EXCLUDED.seat_index, last_seen = NOW()
+        RETURNING player_id
+      `
+    ]);
+    if (rows.length === 0) return full;
     return { room: await getRoom(cleanCode) };
   }
 
   const list = mem.players.get(cleanCode) ?? [];
+  const alreadyIn = list.find((player) => player.playerId === playerId);
+  if (!alreadyIn && list.length >= MAX_COOP_PLAYERS) return full;
+  const taken = new Set(list.filter((player) => player.playerId !== playerId).map((player) => player.seatIndex));
+  const available = Array.from({ length: MAX_COOP_PLAYERS }, (_, seat) => seat).filter((seat) => !taken.has(seat));
+  const assignedSeat = requestedSeat !== null && available.includes(requestedSeat)
+    ? requestedSeat
+    : alreadyIn?.seatIndex ?? available[0];
+  if (assignedSeat === undefined) return full;
   const idx = list.findIndex((p) => p.playerId === playerId);
   const entry: RoomPlayer = {
     playerId,
@@ -305,17 +338,26 @@ export async function updateRoomAction(
         SET is_ready = NOT is_ready, last_seen = NOW()
         WHERE room_code = ${cleanCode} AND player_id = ${playerId}
       `;
-    } else if (action === "change_seat" && typeof seatIndex === "number" && seatIndex >= 0 && seatIndex <= 3) {
-      const taken = room.players.some((p) => p.seatIndex === seatIndex && p.playerId !== playerId);
-      if (!taken) {
-        await sql`
+    } else if (action === "change_seat" && isRaftSeat(seatIndex)) {
+      await sql.transaction([
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text, 0))`,
+        sql`
           UPDATE room_players
           SET seat_index = ${seatIndex}, last_seen = NOW()
           WHERE room_code = ${cleanCode} AND player_id = ${playerId}
-        `;
-      }
+            AND NOT EXISTS (
+              SELECT 1 FROM room_players AS occupant
+              WHERE occupant.room_code = ${cleanCode} AND occupant.seat_index = ${seatIndex}
+                AND occupant.player_id <> ${playerId}
+            )
+        `
+      ]);
     } else if (action === "start_game" && room.hostPlayerId === playerId) {
-      await sql`UPDATE rooms SET status = 'playing', updated_at = NOW() WHERE code = ${cleanCode}`;
+      await sql`
+        UPDATE rooms SET status = 'playing', updated_at = NOW()
+        WHERE code = ${cleanCode} AND host_player_id = ${playerId}
+          AND (SELECT count(*) FROM room_players WHERE room_code = ${cleanCode}) >= ${MIN_COOP_PLAYERS}
+      `;
     } else if (action === "return_lobby" && room.hostPlayerId === playerId) {
       await sql`UPDATE rooms SET status = 'lobby', updated_at = NOW() WHERE code = ${cleanCode}`;
     } else if (action === "leave") {
@@ -328,13 +370,13 @@ export async function updateRoomAction(
   const me = list.find((p) => p.playerId === playerId);
   if (me) me.lastSeen = new Date().toISOString();
   if (action === "toggle_ready" && me) me.isReady = !me.isReady;
-  if (action === "change_seat" && me && typeof seatIndex === "number") {
+  if (action === "change_seat" && me && isRaftSeat(seatIndex)) {
     if (!list.some((p) => p.seatIndex === seatIndex && p.playerId !== playerId)) {
       me.seatIndex = seatIndex;
       list.sort((a, b) => a.seatIndex - b.seatIndex);
     }
   }
-  if (action === "start_game" && room.hostPlayerId === playerId) {
+  if (action === "start_game" && room.hostPlayerId === playerId && list.length >= MIN_COOP_PLAYERS) {
     const r = mem.rooms.get(cleanCode);
     if (r) r.status = "playing";
   }
@@ -455,10 +497,10 @@ export async function recordLeaderboardRun(input: {
   popsCount: number;
   playerCount: number;
 }): Promise<LeaderboardEntry> {
-  const cleanNames = input.teamNames.slice(0, 4).map((n) => n.trim().slice(0, 20) || "Bear");
+  const cleanNames = input.teamNames.slice(0, MAX_COOP_PLAYERS).map((n) => n.trim().slice(0, 20) || "Bear");
   const safeTime = Math.max(5000, Math.min(3600000, Math.floor(input.timeMs)));
   const safePops = Math.max(0, Math.min(999, Math.floor(input.popsCount)));
-  const safeCount = Math.max(1, Math.min(4, Math.floor(input.playerCount)));
+  const safeCount = Math.max(1, Math.min(MAX_COOP_PLAYERS, Math.floor(input.playerCount)));
   const isNeon = await ensureSchema();
   const sql = getSql();
 

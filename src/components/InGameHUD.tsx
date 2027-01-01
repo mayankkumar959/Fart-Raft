@@ -231,7 +231,7 @@ export function InGameHUD(props: InGameHUDProps) {
         )}
       </div>
 
-      {/* BOTTOM BAR: Mobile Touch Buttons + 4-Bear Squad Status Strip */}
+      {/* BOTTOM BAR: Mobile Touch Buttons + Squad Status Strip */}
       <div className="flex flex-col items-center gap-3">
         {/* Touch Controls (visible on touch/small screens) */}
         <div className="w-full flex justify-between items-end sm:hidden pointer-events-auto px-1">
@@ -263,10 +263,11 @@ export function InGameHUD(props: InGameHUDProps) {
           </button>
         </div>
 
-        {/* 4-Bear Squad Gas & Voice Strip */}
-        <div className="grid grid-cols-4 gap-2 w-full max-w-2xl">
+        {/* Squad Gas & Voice Strip */}
+        <div className={`grid gap-2 w-full max-w-3xl ${props.mode === "coop" ? "grid-cols-3 sm:grid-cols-6" : "grid-cols-4"}`}>
           {hud.seats.map((seat) => {
             const meta = BEAR_SLOTS[seat.seatIndex];
+            const seated = props.mode === "solo" || seat.isHuman;
             return (
               <div
                 key={seat.seatIndex}
@@ -296,7 +297,7 @@ export function InGameHUD(props: InGameHUDProps) {
                     className={`h-full transition-all duration-75 ${
                       seat.farting ? "bg-slate-950" : "bg-lime-400"
                     }`}
-                    style={{ width: `${Math.round(seat.pressure * 100)}%` }}
+                    style={{ width: `${seated ? Math.round(seat.pressure * 100) : 0}%` }}
                   />
                 </div>
               </div>

@@ -23,9 +23,9 @@ export interface WorldSnapshotPacket {
   popsCount: number;
   popTimer: number;
   worldTime: number;
-  seatFarting: [boolean, boolean, boolean, boolean];
-  seatBraking: [boolean, boolean, boolean, boolean];
-  seatPressure: [number, number, number, number];
+  seatFarting: boolean[];
+  seatBraking: boolean[];
+  seatPressure: number[];
   finished: boolean;
 }
 

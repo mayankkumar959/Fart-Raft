@@ -18,24 +18,16 @@ export interface BearRig {
 export interface RaftRig {
   root: THREE.Group;
   ringMesh: THREE.Group;
-  bears: [BearRig, BearRig, BearRig, BearRig];
+  bears: BearRig[];
   updateNametag: (seatIndex: number, name: string, speaking: boolean, isLocal: boolean) => void;
   updateAnimations: (
     time: number,
-    farting: [boolean, boolean, boolean, boolean],
-    braking: [boolean, boolean, boolean, boolean],
+    farting: readonly boolean[],
+    braking: readonly boolean[],
     speed: number
   ) => void;
   getBearNozzleWorldPos: (seatIndex: number, target: THREE.Vector3) => THREE.Vector3;
 }
-
-// Local outward vectors for Seats 0..3 (South, West, North, East)
-export const SEAT_OUTWARD_LOCAL: Array<[number, number]> = [
-  [0, 1],   // Seat 0: South (+Z) -> pushes Forward (-Z)
-  [-1, 0],  // Seat 1: West (-X)  -> pushes Right (+X)
-  [0, -1],  // Seat 2: North (-Z) -> pushes Backward (+Z)
-  [1, 0]    // Seat 3: East (+X)  -> pushes Left (-X)
-];
 
 function drawNametagCanvas(
   ctx: CanvasRenderingContext2D,
@@ -78,13 +70,16 @@ function drawNametagCanvas(
   ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 2);
 }
 
-function buildCartoonBear(seatIndex: number): BearRig {
+function buildCartoonBear(seatIndex: number, seatCount: number): BearRig {
   const meta = BEAR_SLOTS[seatIndex];
-  const [ox, oz] = SEAT_OUTWARD_LOCAL[seatIndex];
+  const angle = (seatIndex * 2 * Math.PI) / seatCount;
+  const ox = -Math.sin(angle);
+  const oz = Math.cos(angle);
   const rimRadius = 1.62;
 
   const group = new THREE.Group();
   group.position.set(ox * rimRadius, 0.55, oz * rimRadius);
+  if (seatCount > 4) group.scale.setScalar(0.85);
 
   // Face inward toward raft center (0, 0, 0) so butt sticks OUT over the water!
   const faceAngle = Math.atan2(-ox, -oz);
@@ -237,7 +232,7 @@ function buildCartoonBear(seatIndex: number): BearRig {
   };
 }
 
-export function buildRaftRig(): RaftRig {
+export function buildRaftRig(seatCount: number): RaftRig {
   const root = new THREE.Group();
   const ringMesh = new THREE.Group();
   root.add(ringMesh);
@@ -276,14 +271,14 @@ export function buildRaftRig(): RaftRig {
   trim.position.y = 0.38;
   ringMesh.add(trim);
 
-  // 4 Coral-red rubber straps wrapping the inflatable ring between seats (just like the video!)
+  // Rubber straps between seats
   const strapMat = new THREE.MeshStandardMaterial({
     color: "#d94e45",
     roughness: 0.45,
     metalness: 0.06
   });
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4;
+  for (let i = 0; i < seatCount; i++) {
+    const a = Math.PI / 2 + ((i + 0.5) * 2 * Math.PI) / seatCount;
     const strap = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.13, 10, 18), strapMat);
     strap.position.set(Math.cos(a) * 1.52, 0.35, Math.sin(a) * 1.52);
     strap.rotation.y = -a + Math.PI / 2;
@@ -291,13 +286,7 @@ export function buildRaftRig(): RaftRig {
     ringMesh.add(strap);
   }
 
-  // 4 Bears seated around the ring
-  const bears: [BearRig, BearRig, BearRig, BearRig] = [
-    buildCartoonBear(0),
-    buildCartoonBear(1),
-    buildCartoonBear(2),
-    buildCartoonBear(3)
-  ];
+  const bears = Array.from({ length: seatCount }, (_, seat) => buildCartoonBear(seat, seatCount));
   for (const b of bears) {
     ringMesh.add(b.group);
   }
@@ -314,8 +303,8 @@ export function buildRaftRig(): RaftRig {
 
   const updateAnimations = (
     time: number,
-    farting: [boolean, boolean, boolean, boolean],
-    braking: [boolean, boolean, boolean, boolean],
+    farting: readonly boolean[],
+    braking: readonly boolean[],
     speed: number
   ) => {
     // Gentle water bobbing
@@ -323,7 +312,7 @@ export function buildRaftRig(): RaftRig {
     ringMesh.rotation.z = Math.sin(time * 2.4) * 0.035;
     ringMesh.rotation.x = Math.cos(time * 2.0) * 0.03;
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < bears.length; i++) {
       const b = bears[i];
       const isFarting = farting[i];
       const isBraking = braking[i];

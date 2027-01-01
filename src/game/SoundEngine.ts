@@ -4,7 +4,8 @@ export class SoundEngine {
   private muted = false;
   private ambientStarted = false;
   private ambientGain: GainNode | null = null;
-  private lastFartAt: [number, number, number, number] = [0, 0, 0, 0];
+  private readonly seatPitches = [0.82, 0.96, 1.08, 1.26, 0.9, 1.17];
+  private lastFartAt = this.seatPitches.map(() => -Infinity);
 
   public unlock(): void {
     if (typeof window === "undefined") return;
@@ -81,12 +82,12 @@ export class SoundEngine {
     if (!this.ctx || !this.masterGain || this.muted) return 0;
 
     const now = this.ctx.currentTime;
-    const idx = Math.max(0, Math.min(3, seatIndex));
+    const idx = Math.max(0, Math.min(this.seatPitches.length - 1, seatIndex));
     if (now - this.lastFartAt[idx] < 0.14) return 0;
     this.lastFartAt[idx] = now;
 
     // Distinct vocal/toot character per bear (Black=deep, Blue=mid, Orange=raspy, Green=squeaky)
-    const seatPitchMul = [0.82, 0.96, 1.08, 1.26][idx];
+    const seatPitchMul = this.seatPitches[idx];
     const variant = forcedVariant ?? Math.floor(Math.random() * 6);
 
     const out = this.ctx.createGain();

@@ -1,8 +1,8 @@
 import * as THREE from "three";
-import { BEAR_SLOTS, type RoomPlayer } from "@/lib/types";
+import { BEAR_SLOTS, MAX_COOP_PLAYERS, SOLO_SEATS, isRaftSeat, type RoomPlayer } from "@/lib/types";
 import type { GameEventPacket, NetPacket, PlayerInputPacket, WebRTCManager, WorldSnapshotPacket } from "@/lib/webrtc";
 import { ParticleSystem } from "./ParticleSystem";
-import { buildRaftRig, SEAT_OUTWARD_LOCAL, type RaftRig } from "./RaftBuilder";
+import { buildRaftRig, type RaftRig } from "./RaftBuilder";
 import { SoundEngine } from "./SoundEngine";
 import { buildTrackScene, type TrackSceneRig } from "./TrackBuilder";
 import {
@@ -86,11 +86,12 @@ export class GameEngine {
   private bannerTimer = 3.0;
 
   // Seat Input & Gas Pressure State
-  private seatFarting: [boolean, boolean, boolean, boolean] = [false, false, false, false];
-  private seatBraking: [boolean, boolean, boolean, boolean] = [false, false, false, false];
-  private seatPressure: [number, number, number, number] = [1, 1, 1, 1];
-  private seatSpeaking: [boolean, boolean, boolean, boolean] = [false, false, false, false];
-  private seatFartCooldown: [number, number, number, number] = [0, 0, 0, 0];
+  private readonly seatCount: number;
+  private seatFarting: boolean[];
+  private seatBraking: boolean[];
+  private seatPressure: number[];
+  private seatSpeaking: boolean[];
+  private seatFartCooldown: number[];
   private remoteInputs: Map<number, RemoteSeatInput> = new Map();
 
   // Keyboard & Pointer Input State
@@ -120,6 +121,12 @@ export class GameEngine {
   constructor(cfg: GameEngineConfig) {
     this.container = cfg.container;
     this.mode = cfg.mode;
+    this.seatCount = this.mode === "solo" ? SOLO_SEATS : MAX_COOP_PLAYERS;
+    this.seatFarting = Array<boolean>(this.seatCount).fill(false);
+    this.seatBraking = Array<boolean>(this.seatCount).fill(false);
+    this.seatSpeaking = Array<boolean>(this.seatCount).fill(false);
+    this.seatPressure = Array<number>(this.seatCount).fill(1);
+    this.seatFartCooldown = Array<number>(this.seatCount).fill(0);
     this.soloScheme = cfg.soloScheme;
     this.localPlayerId = cfg.localPlayerId;
     this.localNickname = cfg.localNickname;
@@ -173,8 +180,9 @@ export class GameEngine {
     // Build World, Raft, and Particles
     this.layout = buildCourseLayout();
     this.trackRig = buildTrackScene(this.scene, this.layout);
-    this.raftRig = buildRaftRig();
+    this.raftRig = buildRaftRig(this.seatCount);
     this.scene.add(this.raftRig.root);
+    this.refreshOccupiedSeats();
     this.particles = new ParticleSystem(this.scene);
 
     // Spawn at Start Lagoon
@@ -236,19 +244,32 @@ export class GameEngine {
     );
   }
 
+  private refreshOccupiedSeats(): void {
+    for (const bear of this.raftRig.bears) {
+      bear.group.visible = this.mode === "solo" || this.roomPlayers.some((player) => player.seatIndex === bear.seatIndex);
+    }
+  }
+
   public updateRoomPlayers(players: RoomPlayer[], isHost: boolean, localSeatIndex: number): void {
+    for (const [seat] of this.remoteInputs) {
+      const previous = this.roomPlayers.find((player) => player.seatIndex === seat);
+      if (!players.some((player) => player.seatIndex === seat && player.playerId === previous?.playerId)) {
+        this.remoteInputs.delete(seat);
+      }
+    }
     this.roomPlayers = players;
+    this.refreshOccupiedSeats();
     this.isHost = isHost;
     this.localSeatIndex = localSeatIndex;
   }
 
   public updateSpeakingMap(speakingByPlayerId: Record<string, boolean>, localSpeaking: boolean): void {
-    const next: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+    const next = Array<boolean>(this.seatCount).fill(false);
     if (this.mode === "solo") {
       next[0] = localSpeaking;
     } else {
       for (const p of this.roomPlayers) {
-        if (p.seatIndex >= 0 && p.seatIndex <= 3) {
+        if (isRaftSeat(p.seatIndex)) {
           next[p.seatIndex] = p.playerId === this.localPlayerId ? localSpeaking : Boolean(speakingByPlayerId[p.playerId]);
         }
       }
@@ -265,7 +286,7 @@ export class GameEngine {
     const sender = this.roomPlayers.find((player) => player.playerId === fromPlayerId);
     if (!sender || !packet) return;
     if (packet.type === "input") {
-      if (this.isHost && sender.seatIndex === packet.seatIndex &&
+      if (this.isHost && isRaftSeat(packet.seatIndex) && sender.seatIndex === packet.seatIndex &&
           typeof packet.farting === "boolean" && typeof packet.braking === "boolean" &&
           (packet.lean === -1 || packet.lean === 0 || packet.lean === 1)) {
         this.remoteInputs.set(packet.seatIndex, {
@@ -276,7 +297,8 @@ export class GameEngine {
         });
       }
     } else if (packet.type === "snapshot") {
-      if (!this.isHost && sender.isHost) {
+      if (!this.isHost && sender.isHost && packet.seatFarting?.length === this.seatCount &&
+          packet.seatBraking?.length === this.seatCount && packet.seatPressure?.length === this.seatCount) {
         this.applyRemoteSnapshot(packet);
       }
     } else if (packet.type === "event" && !this.isHost && sender.isHost) {
@@ -298,16 +320,16 @@ export class GameEngine {
     this.popsCount = s.popsCount;
     this.popTimer = s.popTimer;
     this.worldTime = s.worldTime;
-    this.seatFarting = [...s.seatFarting] as [boolean, boolean, boolean, boolean];
-    this.seatBraking = [...s.seatBraking] as [boolean, boolean, boolean, boolean];
-    this.seatPressure = [...s.seatPressure] as [number, number, number, number];
+    this.seatFarting = [...s.seatFarting];
+    this.seatBraking = [...s.seatBraking];
+    this.seatPressure = [...s.seatPressure];
     this.finished = s.finished;
     this.raftRig.root.visible = this.popTimer <= 0;
     this.trackRig.setCheckpointActivated(this.checkpointIndex);
   }
 
   private applyRemoteEvent(ev: GameEventPacket): void {
-    if (ev.event === "fart" && typeof ev.seatIndex === "number") {
+    if (ev.event === "fart" && isRaftSeat(ev.seatIndex)) {
       this.triggerBearFartVisuals(ev.seatIndex, ev.variant);
     } else if (ev.event === "pop") {
       this.sound.playRaftPop();
@@ -343,7 +365,7 @@ export class GameEngine {
     this.checkpointIndex = 0;
     this.popsCount = 0;
     this.popTimer = 0;
-    this.seatPressure = [1, 1, 1, 1];
+    this.seatPressure.fill(1);
     this.respawnAtCheckpoint(0, false);
     this.showBanner("CROSS START TO BEGIN!", "info", 2.5);
     if (this.mode === "coop" && this.isHost) {
@@ -397,7 +419,7 @@ export class GameEngine {
   }
 
   private triggerBearFartVisuals(seatIndex: number, forcedVariant?: number): number {
-    const [ox, oz] = SEAT_OUTWARD_LOCAL[seatIndex];
+    const { x: ox, y: oz } = this.raftRig.bears[seatIndex].outwardLocal;
     const cosA = Math.cos(this.raftAngle);
     const sinA = Math.sin(this.raftAngle);
     const outX = ox * cosA + oz * sinA;
@@ -418,7 +440,7 @@ export class GameEngine {
       return BEAR_SLOTS[seatIndex].defaultName;
     }
     const found = this.roomPlayers.find((p) => p.seatIndex === seatIndex);
-    return found ? found.nickname : `${BEAR_SLOTS[seatIndex].defaultName} (AI)`;
+    return found?.nickname ?? "Empty seat";
   }
 
   private getActiveTeamNames(): string[] {
@@ -427,13 +449,13 @@ export class GameEngine {
   }
 
   private computeLocalAndSeatInputs(dt: number): {
-    farting: [boolean, boolean, boolean, boolean];
-    braking: [boolean, boolean, boolean, boolean];
-    leans: [number, number, number, number];
+    farting: boolean[];
+    braking: boolean[];
+    leans: number[];
   } {
-    const farting: [boolean, boolean, boolean, boolean] = [false, false, false, false];
-    const braking: [boolean, boolean, boolean, boolean] = [false, false, false, false];
-    const leans: [number, number, number, number] = [0, 0, 0, 0];
+    const farting = Array<boolean>(this.seatCount).fill(false);
+    const braking = Array<boolean>(this.seatCount).fill(false);
+    const leans = Array<number>(this.seatCount).fill(0);
 
     if (this.mode === "solo") {
       const up = this.keys.has("KeyW") || this.keys.has("ArrowUp");
@@ -478,8 +500,8 @@ export class GameEngine {
           const cosA = Math.cos(this.raftAngle);
           const sinA = Math.sin(this.raftAngle);
           // Fire any bear whose thrust vector aligns positively with desired direction!
-          for (let s = 0; s < 4; s++) {
-            const [ox, oz] = SEAT_OUTWARD_LOCAL[s];
+          for (let s = 0; s < this.seatCount; s++) {
+            const { x: ox, y: oz } = this.raftRig.bears[s].outwardLocal;
             const thrustX = -(ox * cosA + oz * sinA);
             const thrustZ = -(-ox * sinA + oz * cosA);
             const dot = thrustX * desX + thrustZ * desZ;
@@ -539,20 +561,21 @@ export class GameEngine {
           braking: localBrake,
           lean: Math.max(-1, Math.min(1, localLean))
         };
-        this.webrtc?.broadcast(pkt);
+        const host = this.roomPlayers.find((player) => player.isHost);
+        if (host) this.webrtc?.sendTo(host.playerId, pkt);
       }
       return { farting: this.seatFarting, braking: this.seatBraking, leans };
     }
 
     // Host combines own seat + remote seats
     const now = performance.now();
-    for (let s = 0; s < 4; s++) {
+    for (let s = 0; s < this.seatCount; s++) {
       if (s === this.localSeatIndex) {
         farting[s] = localFart;
         braking[s] = localBrake;
         leans[s] = Math.max(-1, Math.min(1, localLean));
       } else {
-        const rem = this.remoteInputs.get(s);
+        const rem = this.roomPlayers.some((player) => player.seatIndex === s) ? this.remoteInputs.get(s) : undefined;
         if (rem && now - rem.updatedAt < 1200) {
           farting[s] = rem.farting;
           braking[s] = rem.braking;
@@ -592,7 +615,7 @@ export class GameEngine {
     let activeBrakeCount = 0;
     let totalLean = 0;
 
-    for (let s = 0; s < 4; s++) {
+    for (let s = 0; s < this.seatCount; s++) {
       this.seatFartCooldown[s] = Math.max(0, this.seatFartCooldown[s] - dt);
       const wantsFart = farting[s] && this.seatPressure[s] > 0.06;
 
@@ -605,7 +628,7 @@ export class GameEngine {
         // Consume gas pressure gently while holding, recharges fast on release!
         this.seatPressure[s] = Math.max(0, this.seatPressure[s] - dt * 0.34);
 
-        const [ox, oz] = SEAT_OUTWARD_LOCAL[s];
+        const { x: ox, y: oz } = this.raftRig.bears[s].outwardLocal;
         const outX = ox * cosA + oz * sinA;
         const outZ = -ox * sinA + oz * cosA;
 
@@ -848,7 +871,7 @@ export class GameEngine {
       )
     );
 
-    const seats = [0, 1, 2, 3].map((i): SeatDisplayState => {
+    const seats = Array.from({ length: this.seatCount }, (_, i): SeatDisplayState => {
       const isHuman =
         this.mode === "solo" ? i === 0 : this.roomPlayers.some((p) => p.seatIndex === i);
       const isLocal = this.mode === "solo" ? i === 0 : i === this.localSeatIndex;
@@ -906,9 +929,9 @@ export class GameEngine {
             popsCount: this.popsCount,
             popTimer: this.popTimer,
             worldTime: this.worldTime,
-            seatFarting: [...this.seatFarting] as [boolean, boolean, boolean, boolean],
-            seatBraking: [...this.seatBraking] as [boolean, boolean, boolean, boolean],
-            seatPressure: [...this.seatPressure] as [number, number, number, number],
+            seatFarting: [...this.seatFarting],
+            seatBraking: [...this.seatBraking],
+            seatPressure: [...this.seatPressure],
             finished: this.finished
           };
           this.webrtc?.broadcast(snap);
@@ -929,7 +952,8 @@ export class GameEngine {
     this.raftRig.root.rotation.y = this.raftAngle;
     this.raftRig.updateAnimations(this.worldTime, this.seatFarting, this.seatBraking, Math.hypot(this.vx, this.vz));
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < this.seatCount; i++) {
+      if (!this.raftRig.bears[i].group.visible) continue;
       const isLocal = this.mode === "solo" ? i === 0 : i === this.localSeatIndex;
       this.raftRig.updateNametag(i, this.getSeatName(i), this.seatSpeaking[i], isLocal);
     }

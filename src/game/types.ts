@@ -23,7 +23,7 @@ export interface GameHudState {
   progressPercent: number;
   bannerText: string | null;
   bannerTone: "info" | "danger" | "success" | "countdown";
-  seats: [SeatDisplayState, SeatDisplayState, SeatDisplayState, SeatDisplayState];
+  seats: SeatDisplayState[];
 }
 
 export interface RunFinishSummary {

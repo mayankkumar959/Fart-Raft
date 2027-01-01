@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRoom, joinRoom, updateRoomAction } from "@/lib/db";
 
+import { hasVoiceSession, setVoiceSession } from "@/lib/voice-session";
+
 export const dynamic = "force-dynamic";
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ code: string }> }) {
@@ -27,11 +29,18 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ cod
       return NextResponse.json({ error: "playerId is required" }, { status: 400 });
     }
 
-    const result = await joinRoom((await params).code, playerId, nickname, preferredSeat);
+    const { code } = await params;
+    const existingRoom = process.env.ROOM_SESSION_SECRET?.trim() ? await getRoom(code) : null;
+    if (existingRoom?.players.some((player) => player.playerId === playerId) && !hasVoiceSession(req, code, playerId)) {
+      return NextResponse.json({ error: "This player is already in the room. Open the invite in a fresh tab." }, { status: 409 });
+    }
+    const result = await joinRoom(code, playerId, nickname, preferredSeat);
     if (!result.room) {
       return NextResponse.json({ error: result.error ?? "Unable to join room" }, { status: 400 });
     }
-    return NextResponse.json({ room: result.room });
+    const response = NextResponse.json({ room: result.room });
+    setVoiceSession(req, response, result.room.code, playerId);
+    return response;
   } catch (err) {
     console.error("POST /api/rooms/[code] error:", err);
     return NextResponse.json({ error: "Failed to join room" }, { status: 500 });

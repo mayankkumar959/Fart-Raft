@@ -184,7 +184,6 @@ export class GameEngine {
     this.handleKeyDown = (e: KeyboardEvent) => {
       if (["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
       this.sound.unlock();
-      this.webrtc?.resumeRemoteAudio();
       const code = e.code;
       if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(code)) {
         e.preventDefault();
@@ -200,7 +199,6 @@ export class GameEngine {
     this.handlePointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       this.sound.unlock();
-      this.webrtc?.resumeRemoteAudio();
       if (this.mode === "coop") {
         this.mouseFartHeld = true;
       }

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BEAR_SLOTS, type RoomState } from "@/lib/types";
-import { WebRTCManager, type VoicePeerState } from "@/lib/webrtc";
+import { WebRTCManager, type GamePeerState } from "@/lib/webrtc";
+import { useLiveKitVoice } from "@/lib/use-livekit-voice";
 import type { GameEngine } from "@/game/GameEngine";
 import type { GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from "@/game/types";
 import { GameCanvas } from "@/components/GameCanvas";
@@ -62,11 +63,10 @@ export default function HomePage() {
   const [savedRun, setSavedRun] = useState<boolean>(false);
   const [leaderboardRefresh, setLeaderboardRefresh] = useState<number>(0);
 
-  // Voice Chat State
-  const [micEnabled, setMicEnabled] = useState<boolean>(false);
-  const [micMuted, setMicMuted] = useState<boolean>(false);
-  const [localSpeaking, setLocalSpeaking] = useState<boolean>(false);
-  const [voicePeers, setVoicePeers] = useState<Record<string, VoicePeerState>>({});
+  const roomCode = room?.code ?? null;
+  const voice = useLiveKitVoice(roomCode, playerId);
+  const [gamePeers, setGamePeers] = useState<Record<string, GamePeerState>>({});
+  const localSpeaking = Boolean(voice.speaking[playerId]);
 
   const engineRef = useRef<GameEngine | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
@@ -98,17 +98,15 @@ export default function HomePage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || ["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
-      if (e.code === "KeyV" && webrtcRef.current && micEnabled) {
-        const nextMuted = webrtcRef.current.toggleMute();
-        setMicMuted(nextMuted);
+      if (e.code === "KeyV" && voice.joined) {
+        void voice.toggleMic();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [micEnabled]);
+  }, [voice.joined, voice.toggleMic]);
 
-  // Setup WebRTC Voice + DataChannel whenever entering a room
-  const roomCode = room?.code ?? null;
+  // Connect the gameplay data channels when a player joins a room.
   useEffect(() => {
     if (!roomCode || !playerId || playerId === "bear-init") return;
 
@@ -116,29 +114,20 @@ export default function HomePage() {
     mgr.onPacket = (from, packet) => {
       engineRef.current?.handleIncomingPacket(from, packet);
     };
-    mgr.onVoiceStateChange = (st) => {
-      setMicEnabled(st.micEnabled);
-      setMicMuted(st.muted);
-      setLocalSpeaking(st.localSpeaking);
-      setVoicePeers(st.peers);
-      const speakMap: Record<string, boolean> = {};
-      for (const [id, p] of Object.entries(st.peers)) {
-        speakMap[id] = p.speaking;
-      }
-      engineRef.current?.updateSpeakingMap(speakMap, st.localSpeaking);
-    };
+    mgr.onPeerStateChange = setGamePeers;
     mgr.start();
     webrtcRef.current = mgr;
 
     return () => {
       mgr.dispose();
       webrtcRef.current = null;
-      setMicEnabled(false);
-      setMicMuted(false);
-      setLocalSpeaking(false);
-      setVoicePeers({});
+      setGamePeers({});
     };
   }, [roomCode, playerId]);
+
+  useEffect(() => {
+    engineRef.current?.updateSpeakingMap(voice.speaking, localSpeaking);
+  }, [voice.speaking, localSpeaking, inGame]);
 
   // Sync peers whenever room players list updates
   useEffect(() => {
@@ -298,26 +287,6 @@ export default function HomePage() {
     setFinishSummary(null);
   };
 
-  const handleEnableMic = async () => {
-    if (!webrtcRef.current) return;
-    const ok = await webrtcRef.current.enableMicrophone();
-    if (!ok) {
-      setError("Microphone permission denied. Please allow mic access in browser settings.");
-    } else {
-      setError(null);
-    }
-  };
-
-  const handleToggleMicInGame = async () => {
-    if (!webrtcRef.current) return;
-    if (!micEnabled) {
-      await handleEnableMic();
-    } else {
-      const nextMuted = webrtcRef.current.toggleMute();
-      setMicMuted(nextMuted);
-    }
-  };
-
   const handleRunFinished = useCallback(
     async (summary: RunFinishSummary) => {
       setFinishSummary(summary);
@@ -354,7 +323,10 @@ export default function HomePage() {
   const meInRoom = room?.players.find((p) => p.playerId === playerId);
   const localSeatIndex = gameMode === "solo" ? 0 : meInRoom?.seatIndex ?? 0;
   const isHost = gameMode === "solo" || room?.hostPlayerId === playerId;
-  const connectedPeersCount = Object.values(voicePeers).filter((p) => p.connected).length;
+  const guestPings = Object.values(gamePeers).flatMap((peer) => peer.pingMs === null ? [] : [peer.pingMs]);
+  const pingMs = isHost
+    ? guestPings.length ? Math.max(...guestPings) : null
+    : gamePeers[room?.hostPlayerId ?? ""]?.pingMs ?? null;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-sky-400">
@@ -384,16 +356,21 @@ export default function HomePage() {
           soloScheme={soloScheme}
           isHost={isHost}
           sfxMuted={sfxMuted}
-          micEnabled={micEnabled}
-          micMuted={micMuted}
-          connectedPeersCount={connectedPeersCount}
+          micEnabled={voice.joined}
+          micMuted={voice.muted}
+          connectedPeersCount={voice.peerCount}
+          pingMs={pingMs}
+          voiceBusy={voice.busy}
+          voiceError={voice.error}
+          voiceAudioBlocked={voice.audioBlocked}
+          onResumeVoiceAudio={voice.resumeAudio}
           onToggleSoloScheme={() => setSoloScheme((s) => (s === "smart" ? "chaos" : "smart"))}
           onToggleSfx={() => {
             const next = !sfxMuted;
             setSfxMuted(next);
             engineRef.current?.sound.setMuted(next);
           }}
-          onEnableOrToggleMic={() => void handleToggleMicInGame()}
+          onEnableOrToggleMic={() => void voice.toggleMic()}
           onRestart={() => {
             setFinishSummary(null);
             setSavedRun(false);
@@ -415,11 +392,15 @@ export default function HomePage() {
           room={room}
           localPlayerId={playerId}
           loading={loading}
-          error={error}
-          micEnabled={micEnabled}
-          muted={micMuted}
+          error={error ?? voice.error}
+          micEnabled={voice.joined}
+          muted={voice.muted}
           localSpeaking={localSpeaking}
-          voicePeers={voicePeers}
+          gamePeers={gamePeers}
+          speakingByPlayer={voice.speaking}
+          voiceBusy={voice.busy}
+          voiceAudioBlocked={voice.audioBlocked}
+          onResumeVoiceAudio={voice.resumeAudio}
           leaderboardRefresh={leaderboardRefresh}
           onPlaySolo={handlePlaySolo}
           onCreateRoom={() => void handleCreateRoom()}
@@ -428,12 +409,8 @@ export default function HomePage() {
           onChangeSeat={(seat) => void sendRoomAction("change_seat", seat)}
           onStartCoopGame={() => void sendRoomAction("start_game")}
           onLeaveRoom={() => void sendRoomAction("leave")}
-          onEnableMic={() => void handleEnableMic()}
-          onToggleMute={() => {
-            if (webrtcRef.current) {
-              setMicMuted(webrtcRef.current.toggleMute());
-            }
-          }}
+          onEnableMic={() => void voice.toggleMic()}
+          onToggleMute={() => void voice.toggleMic()}
         />
       )}
 

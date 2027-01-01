@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createRoom, hasNeonDatabase } from "@/lib/db";
 
+import { setVoiceSession } from "@/lib/voice-session";
+
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
@@ -18,7 +20,9 @@ export async function POST(req: NextRequest) {
     }
 
     const room = await createRoom(playerId, nickname, preferredSeat);
-    return NextResponse.json({ room });
+    const response = NextResponse.json({ room });
+    setVoiceSession(req, response, room.code, playerId);
+    return response;
   } catch (err) {
     console.error("POST /api/rooms error:", err);
     return NextResponse.json(

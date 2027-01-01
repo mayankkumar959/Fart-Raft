@@ -28,6 +28,11 @@ interface InGameHUDProps {
   micEnabled: boolean;
   micMuted: boolean;
   connectedPeersCount: number;
+  pingMs: number | null;
+  voiceBusy: boolean;
+  voiceError: string | null;
+  voiceAudioBlocked: boolean;
+  onResumeVoiceAudio: () => void;
   onToggleSoloScheme: () => void;
   onToggleSfx: () => void;
   onEnableOrToggleMic: () => void;
@@ -105,6 +110,15 @@ export function InGameHUD(props: InGameHUDProps) {
             )
           )}
 
+          {props.mode === "coop" && (
+            <span
+              className="rounded-2xl border border-white/20 bg-slate-900/85 px-2.5 py-2 text-xs font-mono font-bold text-white"
+              title={props.isHost ? "Slowest connected player's round-trip game latency" : "Round-trip game latency to host"}
+            >
+              Ping {props.pingMs === null ? "—" : `${props.pingMs} ms`}
+            </span>
+          )}
+
           <button
             onClick={() => setShowHelp((s) => !s)}
             className="p-2 rounded-2xl bg-slate-900/80 hover:bg-slate-900 text-sky-300 border border-white/20 backdrop-blur-md transition"
@@ -145,6 +159,7 @@ export function InGameHUD(props: InGameHUDProps) {
           {props.mode === "coop" && (
             <button
               onClick={props.onEnableOrToggleMic}
+              disabled={props.voiceBusy}
               className={`px-3 py-2 rounded-2xl border-2 font-extrabold text-xs flex items-center gap-1.5 backdrop-blur-md transition ${
                 !props.micEnabled
                   ? "bg-sky-400 border-slate-900 text-slate-950"
@@ -156,8 +171,14 @@ export function InGameHUD(props: InGameHUDProps) {
             >
               {!props.micEnabled || props.micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               <span className="hidden sm:inline">
-                {!props.micEnabled ? "Join Voice" : props.micMuted ? "Muted (V)" : `Live (${props.connectedPeersCount})`}
+                {props.voiceBusy ? "Connecting…" : !props.micEnabled ? "Join Voice" : props.micMuted ? "Muted (V)" : `Live (${props.connectedPeersCount})`}
               </span>
+            </button>
+          )}
+
+          {props.voiceAudioBlocked && (
+            <button onClick={props.onResumeVoiceAudio} className="rounded-2xl bg-slate-900 px-3 py-2 text-xs font-bold text-white">
+              Play voice audio
             </button>
           )}
 
@@ -170,6 +191,11 @@ export function InGameHUD(props: InGameHUDProps) {
           </button>
         </div>
       </div>
+      {props.voiceError && (
+        <p role="status" className="absolute right-4 top-20 max-w-64 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white">
+          {props.voiceError}
+        </p>
+      )}
 
       {/* Collapsible Controls Helper */}
       {showHelp && (

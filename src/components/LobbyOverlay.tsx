@@ -15,7 +15,7 @@ import {
   ArrowRight
 } from "lucide-react";
 import { BEAR_SLOTS, type RoomState } from "@/lib/types";
-import type { VoicePeerState } from "@/lib/webrtc";
+import type { GamePeerState } from "@/lib/webrtc";
 import { LeaderboardPanel } from "./LeaderboardPanel";
 
 interface LobbyOverlayProps {
@@ -30,7 +30,11 @@ interface LobbyOverlayProps {
   micEnabled: boolean;
   muted: boolean;
   localSpeaking: boolean;
-  voicePeers: Record<string, VoicePeerState>;
+  gamePeers: Record<string, GamePeerState>;
+  speakingByPlayer: Record<string, boolean>;
+  voiceBusy: boolean;
+  voiceAudioBlocked: boolean;
+  onResumeVoiceAudio: () => void;
   leaderboardRefresh: number;
   onPlaySolo: () => void;
   onCreateRoom: () => void;
@@ -246,10 +250,10 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                     const speaking = occupant
                       ? isMe
                         ? props.localSpeaking
-                        : Boolean(props.voicePeers[occupant.playerId]?.speaking)
+                        : Boolean(props.speakingByPlayer[occupant.playerId])
                       : false;
                     const p2pConnected = occupant
-                      ? isMe || Boolean(props.voicePeers[occupant.playerId]?.connected)
+                      ? isMe || Boolean(props.gamePeers[occupant.playerId]?.connected)
                       : false;
 
                     return (
@@ -297,7 +301,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                           </div>
                           {occupant && !isMe && (
                             <div className="text-[10px] text-slate-400 mt-0.5">
-                              {p2pConnected ? "● Voice/P2P Linked" : "○ Connecting WebRTC..."}
+                              {p2pConnected ? "● Game connected" : "○ Connecting WebRTC..."}
                             </div>
                           )}
                         </div>
@@ -336,14 +340,16 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                   <button
                     type="button"
                     onClick={props.onEnableMic}
+                    disabled={props.voiceBusy}
                     className="cartoon-btn px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 border-2 border-slate-900 font-extrabold text-sm text-slate-950"
                   >
-                    Enable Mic
+                    {props.voiceBusy ? "Connecting…" : "Enable Mic"}
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={props.onToggleMute}
+                    disabled={props.voiceBusy}
                     className={`cartoon-btn px-4 py-2 rounded-xl border-2 border-slate-900 font-extrabold text-sm ${
                       props.muted ? "bg-rose-400 text-white" : "bg-emerald-400 text-slate-950"
                     }`}
@@ -352,6 +358,12 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                   </button>
                 )}
               </div>
+
+              {props.voiceAudioBlocked && (
+                <button type="button" onClick={props.onResumeVoiceAudio} className="text-sm font-bold underline">
+                  Play voice audio
+                </button>
+              )}
 
               {/* Start / Ready Action */}
               <div className="flex gap-3">

@@ -42,21 +42,17 @@ export interface GameEventPacket {
 
 export type NetPacket = PlayerInputPacket | WorldSnapshotPacket | GameEventPacket;
 
-export interface VoicePeerState {
-  playerId: string;
+export interface GamePeerState {
   connected: boolean;
-  dataChannelOpen: boolean;
-  speaking: boolean;
-  volume: number;
+  pingMs: number | null;
 }
 
 interface PeerEntry {
   playerId: string;
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
-  audioEl: HTMLAudioElement | null;
-  analyser: AnalyserNode | null;
-  analyserData: Uint8Array<ArrayBuffer> | null;
+  pingSentAt: number | null;
+  pingMs: number | null;
   makingOffer: boolean;
   pendingIce: RTCIceCandidateInit[];
 }
@@ -65,27 +61,15 @@ export class WebRTCManager {
   private roomCode: string;
   private localPlayerId: string;
   private peers: Map<string, PeerEntry> = new Map();
-  private localStream: MediaStream | null = null;
-  private audioCtx: AudioContext | null = null;
-  private localAnalyser: AnalyserNode | null = null;
-  private localAnalyserData: Uint8Array<ArrayBuffer> | null = null;
-  private muted = false;
-  private micEnabled = false;
   private lastSignalId = 0;
   private polling = false;
   private activePeerIds = new Set<string>();
   private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private voiceMeterTimer: ReturnType<typeof setInterval> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
   public onPacket?: (fromPlayerId: string, packet: NetPacket) => void;
-  public onVoiceStateChange?: (state: {
-    micEnabled: boolean;
-    muted: boolean;
-    localSpeaking: boolean;
-    localVolume: number;
-    peers: Record<string, VoicePeerState>;
-  }) => void;
+  public onPeerStateChange?: (peers: Record<string, GamePeerState>) => void;
 
   constructor(roomCode: string, localPlayerId: string) {
     this.roomCode = roomCode.toUpperCase();
@@ -114,76 +98,10 @@ export class WebRTCManager {
     this.pollTimer = setInterval(() => {
       void this.pollSignals();
     }, 850);
-    this.voiceMeterTimer = setInterval(() => {
-      this.sampleVoiceLevels();
-    }, 90);
+    this.pingTimer = setInterval(() => {
+      this.pingPeers();
+    }, 1000);
     void this.pollSignals();
-  }
-
-  public async enableMicrophone(): Promise<boolean> {
-    if (this.localStream) {
-      this.setMuted(false);
-      return true;
-    }
-    this.resumeRemoteAudio();
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        },
-        video: false
-      });
-      if (this.disposed || this.localStream) {
-        stream.getTracks().forEach((track) => track.stop());
-        return !this.disposed;
-      }
-      this.localStream = stream;
-      this.micEnabled = true;
-      this.muted = false;
-
-      if (!this.audioCtx) {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        this.audioCtx = new AudioCtx();
-      }
-      if (this.audioCtx.state === "suspended") {
-        await this.audioCtx.resume();
-      }
-      const source = this.audioCtx.createMediaStreamSource(stream);
-      this.localAnalyser = this.audioCtx.createAnalyser();
-      this.localAnalyser.fftSize = 256;
-      this.localAnalyserData = new Uint8Array(this.localAnalyser.fftSize);
-      source.connect(this.localAnalyser);
-
-      await Promise.all(Array.from(this.peers.values(), (peer) => this.attachLocalAudio(peer)));
-      this.resumeRemoteAudio();
-
-      this.sampleVoiceLevels();
-      return true;
-    } catch (err) {
-      console.warn("Microphone permission denied or unavailable:", err);
-      this.localStream?.getTracks().forEach((track) => track.stop());
-      this.localStream = null;
-      this.micEnabled = false;
-      this.sampleVoiceLevels();
-      return false;
-    }
-  }
-
-  public setMuted(mute: boolean): void {
-    this.muted = mute;
-    if (this.localStream) {
-      for (const track of this.localStream.getAudioTracks()) {
-        track.enabled = !mute;
-      }
-    }
-    this.sampleVoiceLevels();
-  }
-
-  public toggleMute(): boolean {
-    this.setMuted(!this.muted);
-    return this.muted;
   }
 
   public syncRoomPlayers(players: RoomPlayer[]): void {
@@ -205,7 +123,6 @@ export class WebRTCManager {
       if (!this.peers.has(peerId)) {
         const entry = this.createPeer(peerId);
         if (this.localPlayerId < peerId) {
-          entry.pc.addTransceiver("audio", { direction: "sendrecv" });
           const dc = entry.pc.createDataChannel("game-sync", { ordered: false, maxRetransmits: 0 });
           this.setupDataChannel(entry, dc);
           void this.createAndSendOffer(entry);
@@ -220,9 +137,8 @@ export class WebRTCManager {
       playerId: remotePlayerId,
       pc,
       dc: null,
-      audioEl: null,
-      analyser: null,
-      analyserData: null,
+      pingSentAt: null,
+      pingMs: null,
       makingOffer: false,
       pendingIce: []
     };
@@ -237,52 +153,30 @@ export class WebRTCManager {
       this.setupDataChannel(entry, e.channel);
     };
 
-    pc.ontrack = (e) => {
-      const remoteStream = e.streams[0] ?? new MediaStream([e.track]);
-      if (!entry.audioEl) {
-        const audio = document.createElement("audio");
-        audio.autoplay = true;
-        audio.setAttribute("playsinline", "true");
-        audio.srcObject = remoteStream;
-        audio.play().catch(() => {
-          // Will resume after user click
-        });
-        entry.audioEl = audio;
-      } else {
-        entry.audioEl.srcObject = remoteStream;
-      }
-
-      try {
-        if (!this.audioCtx) {
-          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          this.audioCtx = new AudioCtx();
-        }
-        const src = this.audioCtx.createMediaStreamSource(remoteStream);
-        const analyser = this.audioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        src.connect(analyser);
-        entry.analyser = analyser;
-        entry.analyserData = new Uint8Array(analyser.fftSize);
-      } catch {
-        // Ignore analyser setup failures on restricted devices
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      this.sampleVoiceLevels();
-    };
-
     this.peers.set(remotePlayerId, entry);
     return entry;
   }
 
   private setupDataChannel(entry: PeerEntry, dc: RTCDataChannel): void {
     entry.dc = dc;
-    dc.onopen = () => this.sampleVoiceLevels();
-    dc.onclose = () => this.sampleVoiceLevels();
+    dc.onopen = () => this.emitPeerState();
+    dc.onclose = () => this.emitPeerState();
     dc.onmessage = (e) => {
       try {
-        const packet = JSON.parse(String(e.data)) as NetPacket;
+        if (typeof e.data !== "string") return;
+        if (e.data.startsWith("ping:")) {
+          dc.send(`pong:${e.data.slice(5)}`);
+          return;
+        }
+        if (e.data.startsWith("pong:")) {
+          if (entry.pingSentAt !== null && e.data === `pong:${entry.pingSentAt}`) {
+            entry.pingMs = Math.round(performance.now() - entry.pingSentAt);
+            entry.pingSentAt = null;
+            this.emitPeerState();
+          }
+          return;
+        }
+        const packet = JSON.parse(e.data) as NetPacket;
         this.onPacket?.(entry.playerId, packet);
       } catch {
         // Ignore malformed packet
@@ -290,21 +184,10 @@ export class WebRTCManager {
     };
   }
 
-  private async attachLocalAudio(entry: PeerEntry): Promise<void> {
-    const transceiver = entry.pc.getTransceivers().find((item) => item.receiver.track.kind === "audio");
-    if (!transceiver || entry.pc.signalingState === "closed") return;
-    transceiver.direction = "sendrecv";
-    const track = this.localStream?.getAudioTracks()[0];
-    if (track && transceiver.sender.track !== track) {
-      await transceiver.sender.replaceTrack(track);
-    }
-  }
-
   private async createAndSendOffer(entry: PeerEntry): Promise<void> {
     if (entry.makingOffer) return;
     try {
       entry.makingOffer = true;
-      await this.attachLocalAudio(entry);
       const offer = await entry.pc.createOffer();
       await entry.pc.setLocalDescription(offer);
       await this.sendSignal(entry.playerId, "offer", entry.pc.localDescription?.toJSON());
@@ -368,8 +251,7 @@ export class WebRTCManager {
           await entry.pc.addIceCandidate(new RTCIceCandidate(cand));
         }
         entry.pendingIce = [];
-        await this.attachLocalAudio(entry);
-        const answer = await entry.pc.createAnswer();
+          const answer = await entry.pc.createAnswer();
         await entry.pc.setLocalDescription(answer);
         await this.sendSignal(sig.fromPlayerId, "answer", entry.pc.localDescription?.toJSON());
       } else if (sig.signalType === "answer") {
@@ -418,50 +300,28 @@ export class WebRTCManager {
     }
   }
 
-  public resumeRemoteAudio(): void {
-    if (this.audioCtx && this.audioCtx.state === "suspended") {
-      void this.audioCtx.resume();
-    }
-    for (const entry of Array.from(this.peers.values())) {
-      if (entry.audioEl && entry.audioEl.paused) {
-        entry.audioEl.play().catch(() => {});
+  private pingPeers(): void {
+    const now = performance.now();
+    for (const entry of this.peers.values()) {
+      if (entry.dc?.readyState !== "open") continue;
+      if (entry.pingSentAt !== null && now - entry.pingSentAt < 3000) continue;
+      if (entry.pingSentAt !== null) entry.pingMs = null;
+      try {
+        entry.dc.send(`ping:${now}`);
+        entry.pingSentAt = now;
+      } catch {
+        entry.pingMs = null;
       }
     }
+    this.emitPeerState();
   }
 
-  private computeRms(analyser: AnalyserNode | null, buf: Uint8Array<ArrayBuffer> | null): number {
-    if (!analyser || !buf) return 0;
-    analyser.getByteTimeDomainData(buf);
-    let sum = 0;
-    for (let i = 0; i < buf.length; i++) {
-      const v = (buf[i] - 128) / 128;
-      sum += v * v;
-    }
-    return Math.min(1, Math.sqrt(sum / buf.length) * 4.2);
-  }
-
-  private sampleVoiceLevels(): void {
-    const localVolume = this.micEnabled && !this.muted ? this.computeRms(this.localAnalyser, this.localAnalyserData) : 0;
-    const peerStates: Record<string, VoicePeerState> = {};
-
-    for (const [peerId, entry] of Array.from(this.peers.entries())) {
-      const vol = this.computeRms(entry.analyser, entry.analyserData);
-      peerStates[peerId] = {
-        playerId: peerId,
-        connected: entry.pc.connectionState === "connected" || entry.pc.iceConnectionState === "connected",
-        dataChannelOpen: entry.dc?.readyState === "open",
-        speaking: vol > 0.08,
-        volume: vol
-      };
-    }
-
-    this.onVoiceStateChange?.({
-      micEnabled: this.micEnabled,
-      muted: this.muted,
-      localSpeaking: localVolume > 0.08,
-      localVolume,
-      peers: peerStates
-    });
+  private emitPeerState(): void {
+    if (this.disposed) return;
+    this.onPeerStateChange?.(Object.fromEntries(Array.from(this.peers, ([id, entry]) => {
+      const connected = entry.dc?.readyState === "open";
+      return [id, { connected, pingMs: connected ? entry.pingMs : null }];
+    })));
   }
 
   private closePeer(entry: PeerEntry): void {
@@ -471,27 +331,15 @@ export class WebRTCManager {
     try {
       entry.pc.close();
     } catch {}
-    if (entry.audioEl) {
-      entry.audioEl.srcObject = null;
-      entry.audioEl.remove();
-    }
   }
 
   public dispose(): void {
     this.disposed = true;
     if (this.pollTimer) clearInterval(this.pollTimer);
-    if (this.voiceMeterTimer) clearInterval(this.voiceMeterTimer);
+    if (this.pingTimer) clearInterval(this.pingTimer);
     for (const entry of Array.from(this.peers.values())) {
       this.closePeer(entry);
     }
     this.peers.clear();
-    if (this.localStream) {
-      for (const track of this.localStream.getTracks()) track.stop();
-      this.localStream = null;
-    }
-    if (this.audioCtx) {
-      void this.audioCtx.close();
-      this.audioCtx = null;
-    }
   }
 }

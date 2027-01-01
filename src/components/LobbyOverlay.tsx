@@ -225,7 +225,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                     {props.micEnabled && !props.muted ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
                   </div>
                   <div>
-                    <div className="font-bold text-sm text-slate-900">Live WebRTC Voice Chat</div>
+                    <div className="font-bold text-sm text-slate-900">Live Voice Chat</div>
                     <div className="text-xs text-slate-600">
                       {!props.micEnabled
                         ? "Click Enable Mic to talk with your raft crew"

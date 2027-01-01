@@ -367,6 +367,7 @@ export async function updateRoomAction(
     } else if (action === "return_lobby" && room.hostPlayerId === playerId) {
       await sql`UPDATE rooms SET status = 'lobby', updated_at = NOW() WHERE code = ${cleanCode}`;
     } else if (action === "leave") {
+      await sql`DELETE FROM webrtc_signals WHERE room_code = ${cleanCode} AND from_player_id = ${playerId} AND signal_type = 'voice'`;
       await sql`DELETE FROM room_players WHERE room_code = ${cleanCode} AND player_id = ${playerId}`;
     }
     return await getRoom(cleanCode);
@@ -445,6 +446,7 @@ export async function pullSignals(
       FROM webrtc_signals
       WHERE room_code = ${cleanCode}
         AND to_player_id = ${toPlayerId}
+        AND signal_type IN ('offer', 'answer', 'ice')
         AND id > ${afterId}
       ORDER BY id ASC
       LIMIT 60

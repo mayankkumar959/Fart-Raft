@@ -46,3 +46,39 @@ test("two authenticated members exchange audio; other rooms, non-members and sta
  assert.deepEqual((await send(host.code,"qaA",0)).frames,[]);
  if(old)process.env.DATABASE_URL=old;
 });
+
+test("speaker-only never requests a mic; mic-on enables speaker; separate off toggles work",async()=>{
+ const {ReliableVoice}=await import("../src/lib/voice-relay-client.ts");
+ let requested=0,stopped=0;const track={enabled:true,readyState:"live",stop(){stopped++;this.readyState="ended";}};
+ const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+ const node=()=>({connect(){},disconnect(){},gain:{value:1}});
+ class Context{
+   state="running";destination={};currentTime=0;sampleRate=48000;
+   audioWorklet={addModule:async()=>{}};
+   resume=async()=>{};close=async()=>{};createMediaStreamSource=node;createGain=node;
+   createScriptProcessor=node;
+ }
+ const oldWindow=globalThis.window,oldFetch=globalThis.fetch,oldWorklet=globalThis.AudioWorkletNode;
+ const nav=Object.getOwnPropertyDescriptor(globalThis,"navigator");
+ Object.defineProperty(globalThis,"navigator",{configurable:true,value:{mediaDevices:{getUserMedia:async()=>{requested++;return stream;}}}});
+ globalThis.window={AudioContext:Context};globalThis.AudioWorkletNode=class{port={};connect(){}disconnect(){}};
+ globalThis.fetch=async(url)=>({ok:url.endsWith("voice-relay"),json:async()=>({peers:[],frames:[],cursor:0})});
+ let state;let voice;
+ try{
+   voice=new ReliableVoice("ABCDEF","test-speaker",next=>{state=next;});
+   await voice.start(false);
+   await new Promise(r=>setTimeout(r,0));
+   assert.equal(requested,0);
+   assert.equal(state.speakerEnabled,true);assert.equal(state.muted,true);
+   voice.setSpeaker(false);assert.equal(state.speakerEnabled,false);assert.equal(state.muted,true);
+   await voice.toggleMute();assert.equal(requested,1);assert.equal(state.speakerEnabled,true);assert.equal(state.muted,false);
+   voice.setSpeaker(false);assert.equal(state.speakerEnabled,false);assert.equal(state.muted,false);
+   await voice.toggleMute();assert.equal(state.muted,true);assert.equal(state.speakerEnabled,false);
+   voice.dispose();assert(stopped>=1);
+ }finally{
+   voice?.dispose();
+   globalThis.window=oldWindow;globalThis.fetch=oldFetch;globalThis.AudioWorkletNode=oldWorklet;
+   if(nav)Object.defineProperty(globalThis,"navigator",nav);
+   else delete globalThis.navigator;
+ }
+});

@@ -51,7 +51,8 @@ const INITIAL_HUD: GameHudState = {
 
 export default function HomePage() {
   const [playerId, setPlayerId] = useState<string>("bear-init");
-  const [nickname, setNickname] = useState<string>("Klurge");
+  const [nickname, setNickname] = useState<string>("");
+  const [inviteRoomCode, setInviteRoomCode] = useState("");
   const [selectedCourseId, setSelectedCourseId] = useState<CourseId>("original");
   const [preferredSeat, setPreferredSeat] = useState<number>(0);
 
@@ -82,13 +83,13 @@ export default function HomePage() {
   useEffect(() => {
     const pid = getOrCreatePlayerId();
     setPlayerId(pid);
-    const savedName = localStorage.getItem("toot_float_name");
-    if (savedName) setNickname(savedName);
+    const savedName = sessionStorage.getItem("raft_explicit_player_name");
 
     const params = new URLSearchParams(window.location.search);
     const inviteCode = params.get("room");
-    if (inviteCode && inviteCode.length >= 4) {
-      void joinRoomByCode(inviteCode.toUpperCase(), pid, savedName || "Bear", 0);
+    if (inviteCode && /^[A-Z0-9]{6}$/i.test(inviteCode)) {
+      setInviteRoomCode(inviteCode.toUpperCase());
+      if (savedName?.trim()) { setNickname(savedName); void joinRoomByCode(inviteCode.toUpperCase(), pid, savedName, 0); }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -96,7 +97,7 @@ export default function HomePage() {
   const handleNicknameChange = (name: string) => {
     setNickname(name);
     if (typeof window !== "undefined") {
-      localStorage.setItem("toot_float_name", name);
+      sessionStorage.setItem("raft_explicit_player_name", name);
     }
   };
 
@@ -104,13 +105,13 @@ export default function HomePage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat || ["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
-      if (e.code === "KeyV" && voice.joined) {
+      if (e.code === "KeyV" && roomCode) {
         void voice.toggleMic();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [voice.joined, voice.toggleMic]);
+  }, [roomCode, voice.toggleMic]);
 
   // Connect the gameplay data channels when a player joins a room.
   useEffect(() => {
@@ -181,6 +182,7 @@ export default function HomePage() {
   }, [roomCode, playerId]);
 
   const handlePlaySolo = () => {
+    if (!nickname.trim()) { setError("Enter your name first."); return; }
     setError(null);
     setRoom(null);
     setGameMode("solo");
@@ -191,6 +193,7 @@ export default function HomePage() {
   };
 
   const handleCreateRoom = async () => {
+    if (!nickname.trim()) { setError("Enter your name first."); return; }
     setLoading(true);
     setError(null);
     try {
@@ -199,7 +202,7 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           playerId,
-          nickname: nickname.trim() || "Bear1",
+          nickname: nickname.trim(),
           preferredSeat,
           levelId: selectedCourseId
         })
@@ -219,6 +222,7 @@ export default function HomePage() {
   };
 
   const joinRoomByCode = async (code: string, pid: string, name: string, seat: number) => {
+    if (!name.trim()) { setError("Enter your name first."); return; }
     setLoading(true);
     setError(null);
     try {
@@ -227,7 +231,7 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           playerId: pid,
-          nickname: name.trim() || "Bear",
+          nickname: name.trim(),
           preferredSeat: seat
         })
       });
@@ -262,6 +266,7 @@ export default function HomePage() {
       });
       if (action === "leave") {
         setRoom(null);
+        setInviteRoomCode("");
         setInGame(false);
         window.history.replaceState({}, "", "/");
         return;
@@ -385,6 +390,8 @@ export default function HomePage() {
           sfxMuted={sfxMuted}
           micEnabled={voice.joined}
           micMuted={voice.muted}
+          speakerEnabled={voice.speakerEnabled}
+          onToggleSpeaker={() => void voice.toggleSpeaker()}
           connectedPeersCount={voice.peerCount}
           pingMs={pingMs}
           voiceBusy={voice.busy}
@@ -404,6 +411,7 @@ export default function HomePage() {
       {!inGame && (
         <LobbyOverlay
           nickname={nickname}
+          inviteRoomCode={inviteRoomCode}
           onNicknameChange={handleNicknameChange}
           preferredSeat={preferredSeat}
           selectedCourseId={selectedCourseId}
@@ -415,6 +423,8 @@ export default function HomePage() {
           error={error ?? voice.error}
           micEnabled={voice.joined}
           muted={voice.muted}
+          speakerEnabled={voice.speakerEnabled}
+          onToggleSpeaker={() => void voice.toggleSpeaker()}
           localSpeaking={localSpeaking}
           gamePeers={gamePeers}
           speakingByPlayer={voice.speaking}

@@ -299,3 +299,9 @@
   .tiltMeter { height: 46px; }
   .boostDock { top: auto; bottom: 52px; }
 }
+
+.voiceControl { min-height:44px; white-space:nowrap; }
+@media (max-width:700px),(pointer:coarse) and (max-height:500px){
+  .rightTools .voiceControl { width:44px; min-width:44px; min-height:44px; padding:0; }
+  .rightTools .voiceControl span { display:none; }
+}

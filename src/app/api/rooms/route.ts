@@ -13,9 +13,10 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const playerId = String(body.playerId ?? "").trim();
-    const nickname = String(body.nickname ?? "Bear").trim();
+    const nickname = String(body.nickname ?? "").trim();
     const preferredSeat = typeof body.preferredSeat === "number" ? body.preferredSeat : undefined;
 
+    if (!nickname) return NextResponse.json({ error: "Please enter your name." }, { status: 400 });
     if (!playerId) {
       return NextResponse.json({ error: "playerId is required" }, { status: 400 });
     }

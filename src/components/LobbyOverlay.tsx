@@ -10,7 +10,7 @@ import {
   Crown,
   LogOut,
   Sparkles,
-  Volume2
+  Volume2, VolumeX
 } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, type RoomState } from "@/lib/types";
 import type { GamePeerState } from "@/lib/webrtc";
@@ -21,6 +21,7 @@ import { RaftLanding } from "./RaftLanding";
 
 interface LobbyOverlayProps {
   nickname: string;
+  inviteRoomCode?: string;
   onNicknameChange: (name: string) => void;
   preferredSeat: number;
   selectedCourseId: CourseId;
@@ -32,6 +33,8 @@ interface LobbyOverlayProps {
   error: string | null;
   micEnabled: boolean;
   muted: boolean;
+  speakerEnabled: boolean;
+  onToggleSpeaker: () => void;
   localSpeaking: boolean;
   gamePeers: Record<string, GamePeerState>;
   speakingByPlayer: Record<string, boolean>;
@@ -228,36 +231,27 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                     <div className="font-bold text-sm text-slate-900">Live Voice Chat</div>
                     <div className="text-xs text-slate-600">
                       {!props.micEnabled
-                        ? "Click Enable Mic to talk with your raft crew"
+                        ? "Turn on speaker to listen, or mic to talk"
                         : props.muted
-                          ? "Microphone muted (Press V anytime)"
+                          ? "Microphone off (Press V anytime)"
                           : props.localSpeaking
                             ? "Loud & clear! Crew can hear you!"
                             : "Mic active — say hi to your squad"}
                     </div>
                   </div>
                 </div>
-                {!props.micEnabled ? (
-                  <button
-                    type="button"
-                    onClick={props.onEnableMic}
-                    disabled={props.voiceBusy}
-                    className="cartoon-btn px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 border-2 border-slate-900 font-extrabold text-sm text-slate-950"
-                  >
-                    {props.voiceBusy ? "Connecting…" : "Enable Mic"}
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={props.onToggleSpeaker} disabled={props.voiceBusy}
+                    aria-pressed={props.speakerEnabled} aria-label={props.speakerEnabled ? "Turn speaker off" : "Turn speaker on"}
+                    className={`cartoon-btn flex items-center gap-1.5 px-3 py-2 rounded-xl border-2 border-slate-900 font-extrabold text-sm ${props.speakerEnabled ? "bg-emerald-400 text-slate-950" : "bg-slate-200 text-slate-700"}`}>
+                    {props.speakerEnabled ? <Volume2 size={17}/> : <VolumeX size={17}/>} Speaker {props.speakerEnabled ? "On" : "Off"}
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={props.onToggleMute}
-                    disabled={props.voiceBusy}
-                    className={`cartoon-btn px-4 py-2 rounded-xl border-2 border-slate-900 font-extrabold text-sm ${
-                      props.muted ? "bg-rose-400 text-white" : "bg-emerald-400 text-slate-950"
-                    }`}
-                  >
-                    {props.muted ? "Unmute" : "Mute Mic"}
+                  <button type="button" onClick={props.onToggleMute} disabled={props.voiceBusy}
+                    aria-pressed={props.micEnabled&&!props.muted} aria-label={props.micEnabled&&!props.muted ? "Turn mic off" : "Turn mic on"}
+                    className={`cartoon-btn flex items-center gap-1.5 px-3 py-2 rounded-xl border-2 border-slate-900 font-extrabold text-sm ${props.micEnabled&&!props.muted ? "bg-emerald-400 text-slate-950" : "bg-slate-200 text-slate-700"}`}>
+                    {props.micEnabled&&!props.muted ? <Mic size={17}/> : <MicOff size={17}/>} {props.voiceBusy ? "Connecting…" : `Mic ${props.micEnabled&&!props.muted ? "On" : "Off"}`}
                   </button>
-                )}
+                </div>
               </div>
 
               {props.voiceAudioBlocked && (

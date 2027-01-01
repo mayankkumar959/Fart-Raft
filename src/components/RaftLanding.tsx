@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight, ChevronDown, Flag, Mic, Play, Trophy, Users, Waves } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS } from "@/lib/types";
 import { COURSE_OPTIONS, courseDetails } from "@/game/levels/catalog";
@@ -12,6 +12,7 @@ import styles from "./RaftLanding.module.css";
 
 interface RaftLandingProps {
   nickname: string;
+  inviteRoomCode?: string;
   onNicknameChange: (name: string) => void;
   preferredSeat: number;
   selectedCourseId: CourseId;
@@ -26,7 +27,8 @@ interface RaftLandingProps {
 }
 
 export function RaftLanding(props: RaftLandingProps) {
-  const [joinCode, setJoinCode] = useState("");
+  const [joinCode, setJoinCode] = useState(props.inviteRoomCode ?? "");
+  useEffect(() => { if (props.inviteRoomCode) setJoinCode(props.inviteRoomCode); }, [props.inviteRoomCode]);
   const [showLeaderboard, setShowLeaderboard] = useState(false);
 
   return (
@@ -78,11 +80,12 @@ export function RaftLanding(props: RaftLandingProps) {
                     Your name
                     <input
                       name="nickname"
-                      autoComplete="nickname"
+                      autoComplete="off"
+                      required
                       maxLength={16}
                       value={props.nickname}
                       onChange={(event) => props.onNicknameChange(event.target.value)}
-                      placeholder="e.g. Bubble"
+                      placeholder="Enter your name"
                     />
                   </label>
                   <label>
@@ -107,10 +110,10 @@ export function RaftLanding(props: RaftLandingProps) {
                   <p>{courseDetails(props.selectedCourseId).lobbyDescription}</p>
                 </label>
                 <div className={styles.launchActions}>
-                  <button type="submit" className={styles.create} disabled={props.loading}>
+                  <button type="submit" className={styles.create} disabled={props.loading || !props.nickname.trim()}>
                     <Users size={18} aria-hidden="true" /> Create Co-op <ArrowRight size={17} aria-hidden="true" />
                   </button>
-                  <button type="button" className={styles.solo} disabled={props.loading} onClick={props.onPlaySolo}>
+                  <button type="button" className={styles.solo} disabled={props.loading || !props.nickname.trim()} onClick={props.onPlaySolo}>
                     <Play size={17} aria-hidden="true" /> Play Solo
                   </button>
                 </div>
@@ -132,7 +135,7 @@ export function RaftLanding(props: RaftLandingProps) {
                   onChange={(event) => setJoinCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
                   placeholder="Room code"
                 />
-                <button type="submit" disabled={props.loading || joinCode.length !== 6}>Join Room</button>
+                <button type="submit" disabled={props.loading || !props.nickname.trim() || joinCode.length !== 6}>Join Room</button>
               </form>
               {props.error && <p className={styles.error} role="alert">{props.error}</p>}
 

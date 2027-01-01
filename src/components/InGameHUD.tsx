@@ -4,7 +4,7 @@ import { useState } from "react";
 import {
   Mic,
   MicOff,
-  Volume2,
+  Volume2, VolumeX,
   RotateCcw,
   Home,
   Copy,
@@ -28,6 +28,8 @@ interface InGameHUDProps {
   sfxMuted: boolean;
   micEnabled: boolean;
   micMuted: boolean;
+  speakerEnabled: boolean;
+  onToggleSpeaker: () => void;
   connectedPeersCount: number;
   pingMs: number | null;
   voiceBusy: boolean;
@@ -175,25 +177,20 @@ export function InGameHUD(props: InGameHUDProps) {
         {/* Top-Right: Voice Chat & Audio Controls */}
         <div className={styles.rightTools}>
           {props.mode === "coop" && (
-            <button
-              onClick={props.onEnableOrToggleMic}
-              disabled={props.voiceBusy}
-              className={`${styles.voiceButton} px-3 py-2 rounded-2xl border-2 font-extrabold text-xs flex items-center gap-1.5 backdrop-blur-md transition ${
-                !props.micEnabled
-                  ? "bg-sky-400 border-slate-900 text-slate-950"
-                  : props.micMuted
-                    ? "bg-rose-500 border-rose-200 text-white"
-                    : "bg-emerald-500 border-lime-200 text-white"
-              }`}
-              title={!props.micEnabled ? "Join voice chat" : props.micMuted ? "Unmute microphone (V)" : "Mute microphone (V)"}
-              aria-label={!props.micEnabled ? "Join voice chat" : props.micMuted ? "Unmute voice chat" : "Mute voice chat"}
-              aria-pressed={props.micEnabled && !props.micMuted}
-            >
-              {!props.micEnabled || props.micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              <span className={styles.voiceLabel}>
-                {props.voiceBusy ? "Joining…" : !props.micEnabled ? "Join Voice" : props.micMuted ? "Voice Muted" : `Voice On (${props.connectedPeersCount})`}
-              </span>
-            </button>
+            <>
+              <button onClick={props.onToggleSpeaker} disabled={props.voiceBusy}
+                className={`${styles.voiceControl} px-2.5 py-2 rounded-2xl border-2 font-extrabold text-xs flex gap-1 items-center ${props.speakerEnabled?"bg-emerald-500 border-lime-200 text-white":"bg-slate-900/85 border-white/35 text-white"}`}
+                title={props.speakerEnabled?"Turn speaker off":"Turn speaker on"}
+                aria-label={props.speakerEnabled?"Turn speaker off":"Turn speaker on"} aria-pressed={props.speakerEnabled}>
+                {props.speakerEnabled?<Volume2 size={17}/>:<VolumeX size={17}/>} <span>Speaker</span>
+              </button>
+              <button onClick={props.onEnableOrToggleMic} disabled={props.voiceBusy}
+                className={`${styles.voiceControl} px-2.5 py-2 rounded-2xl border-2 font-extrabold text-xs flex gap-1 items-center ${props.micEnabled&&!props.micMuted?"bg-emerald-500 border-lime-200 text-white":"bg-slate-900/85 border-white/35 text-white"}`}
+                title={props.micEnabled&&!props.micMuted?"Turn mic off (V)":"Turn mic on (V)"}
+                aria-label={props.micEnabled&&!props.micMuted?"Turn mic off":"Turn mic on"} aria-pressed={props.micEnabled&&!props.micMuted}>
+                {props.micEnabled&&!props.micMuted?<Mic size={17}/>:<MicOff size={17}/>} <span>Mic</span>
+              </button>
+            </>
           )}
 
           <button

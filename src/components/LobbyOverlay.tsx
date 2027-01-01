@@ -3,7 +3,6 @@
 import { useState } from "react";
 import {
   Play,
-  Users,
   Mic,
   MicOff,
   Copy,
@@ -11,12 +10,12 @@ import {
   Crown,
   LogOut,
   Sparkles,
-  Volume2,
-  ArrowRight
+  Volume2
 } from "lucide-react";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, type RoomState } from "@/lib/types";
 import type { GamePeerState } from "@/lib/webrtc";
 import { LeaderboardPanel } from "./LeaderboardPanel";
+import { RaftLanding } from "./RaftLanding";
 
 interface LobbyOverlayProps {
   nickname: string;
@@ -48,15 +47,17 @@ interface LobbyOverlayProps {
 }
 
 export function LobbyOverlay(props: LobbyOverlayProps) {
-  const [joinCode, setJoinCode] = useState("");
   const [copied, setCopied] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
 
-  const isHost = props.room?.hostPlayerId === props.localPlayerId;
-  const me = props.room?.players.find((p) => p.playerId === props.localPlayerId);
+  if (!props.room) return <RaftLanding {...props} />;
 
-  const inviteUrl = props.room ? `${window.location.origin}/?room=${props.room.code}` : "";
-  const canLaunch = (props.room?.players.length ?? 0) >= MIN_COOP_PLAYERS;
+  const room = props.room;
+  const isHost = room.hostPlayerId === props.localPlayerId;
+  const me = room.players.find((p) => p.playerId === props.localPlayerId);
+
+  const inviteUrl = `${window.location.origin}/?room=${room.code}`;
+  const canLaunch = room.players.length >= MIN_COOP_PLAYERS;
 
   const copyInvite = async () => {
     if (!inviteUrl) return;
@@ -95,128 +96,12 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
             </div>
           )}
 
-          {!props.room ? (
-            /* HOME SCREEN */
-            <div className="space-y-5">
-              {/* Nickname + Bear Picker */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                    Your Bear Name
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={16}
-                    value={props.nickname}
-                    onChange={(e) => props.onNicknameChange(e.target.value)}
-                    placeholder="e.g. Klurge"
-                    className="w-full px-4 py-3 rounded-2xl border-2 border-slate-900 bg-slate-50 font-bold text-slate-900 focus:outline-none focus:ring-4 focus:ring-sky-300"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                    Pick Your Bear Seat
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {BEAR_SLOTS.map((slot) => {
-                      const selected = props.preferredSeat === slot.seatIndex;
-                      return (
-                        <button
-                          key={slot.key}
-                          type="button"
-                          onClick={() => props.onPreferredSeatChange(slot.seatIndex)}
-                          className={`p-2 rounded-2xl border-2 flex flex-col items-center justify-center transition ${
-                            selected
-                              ? "border-slate-900 bg-amber-100 scale-105 shadow-sm"
-                              : "border-slate-300 bg-slate-50 hover:border-slate-500"
-                          }`}
-                          title={slot.label}
-                        >
-                          <span
-                            className="w-7 h-7 rounded-full border-2 border-slate-900 block"
-                            style={{ backgroundColor: slot.bodyHex }}
-                          />
-                          <span className="text-[10px] font-bold mt-1 text-slate-700 capitalize">{slot.key}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Primary Play Buttons */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={props.onPlaySolo}
-                  disabled={props.loading}
-                  className="cartoon-btn w-full py-4 px-5 rounded-2xl bg-lime-400 hover:bg-lime-300 border-[3px] border-slate-900 text-slate-950 font-extrabold text-lg flex items-center justify-center gap-2"
-                >
-                  <Play className="w-5 h-5 fill-slate-950" />
-                  PLAY SOLO NOW
-                </button>
-
-                <button
-                  type="button"
-                  onClick={props.onCreateRoom}
-                  disabled={props.loading}
-                  className="cartoon-btn w-full py-4 px-5 rounded-2xl bg-sky-400 hover:bg-sky-300 border-[3px] border-slate-900 text-slate-950 font-extrabold text-lg flex items-center justify-center gap-2"
-                >
-                  <Users className="w-5 h-5" />
-                  CREATE CO-OP ROOM
-                </button>
-              </div>
-
-              {/* Join Room by Code */}
-              <div className="pt-2 border-t-2 border-dashed border-slate-200">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                  Have a Friend&apos;s Room Code?
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    maxLength={8}
-                    value={joinCode}
-                    onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                    placeholder="ENTER CODE (E.G. FART42)"
-                    className="flex-1 px-4 py-3 rounded-2xl border-2 border-slate-900 bg-slate-50 font-mono font-bold uppercase tracking-widest text-slate-900 focus:outline-none focus:ring-4 focus:ring-amber-300"
-                  />
-                  <button
-                    type="button"
-                    disabled={props.loading || joinCode.trim().length < 4}
-                    onClick={() => props.onJoinRoom(joinCode.trim())}
-                    className="cartoon-btn px-6 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 border-2 border-slate-900 font-extrabold text-slate-950 flex items-center gap-1.5"
-                  >
-                    JOIN <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Quick How-to-Play Strip */}
-              <div className="grid grid-cols-3 gap-2.5 bg-slate-100 rounded-2xl p-3 border border-slate-200 text-xs">
-                <div className="bg-white rounded-xl p-2.5 border border-slate-200">
-                  <div className="font-extrabold text-lime-600 mb-0.5">1. FART TO MOVE</div>
-                  <p className="text-slate-600">Hold Space/W (or WASD in Solo) to blast neon gas &amp; propel the raft!</p>
-                </div>
-                <div className="bg-white rounded-xl p-2.5 border border-slate-200">
-                  <div className="font-extrabold text-purple-600 mb-0.5">2. DODGE SPIKES</div>
-                  <p className="text-slate-600">One touch on walls, gates, crushers, or mines POPS the raft!</p>
-                </div>
-                <div className="bg-white rounded-xl p-2.5 border border-slate-200">
-                  <div className="font-extrabold text-sky-600 mb-0.5">3. VOICE CHAT</div>
-                  <p className="text-slate-600">Turn on your mic in Co-op rooms to coordinate &amp; yell &ldquo;BRAKE!&rdquo;</p>
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* CO-OP WAITING ROOM LOBBY */
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white rounded-2xl p-4">
                 <div>
                   <div className="text-[11px] uppercase tracking-widest text-slate-400 font-bold">Room Code</div>
                   <div className="font-mono text-3xl font-extrabold tracking-widest text-lime-300">
-                    {props.room.code}
+                    {room.code}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -251,12 +136,12 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                    Raft Crew ({props.room.players.length}/{MAX_COOP_PLAYERS} Players) — Click an empty seat to swap
+                    Raft Crew ({room.players.length}/{MAX_COOP_PLAYERS} Players) — Click an empty seat to swap
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   {BEAR_SLOTS.map((slot) => {
-                    const occupant = props.room!.players.find((p) => p.seatIndex === slot.seatIndex);
+                    const occupant = room.players.find((p) => p.seatIndex === slot.seatIndex);
                     const isMe = occupant?.playerId === props.localPlayerId;
                     const speaking = occupant
                       ? isMe
@@ -386,7 +271,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                     className="cartoon-btn flex-1 py-4 rounded-2xl bg-lime-400 hover:bg-lime-300 disabled:opacity-50 border-[3px] border-slate-900 text-slate-950 font-extrabold text-lg flex items-center justify-center gap-2"
                   >
                     <Play className="w-5 h-5 fill-slate-950" />
-                    {canLaunch ? `LAUNCH RAFT (${props.room.players.length} PLAYERS)` : "INVITE AT LEAST ONE FRIEND"}
+                    {canLaunch ? `LAUNCH RAFT (${room.players.length} PLAYERS)` : "INVITE AT LEAST ONE FRIEND"}
                   </button>
                 ) : (
                   <button
@@ -403,7 +288,6 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                 )}
               </div>
             </div>
-          )}
         </div>
 
         {/* Right Side: Global Leaderboard */}

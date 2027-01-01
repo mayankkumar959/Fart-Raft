@@ -215,7 +215,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                           </div>
                           {occupant && !isMe && (
                             <div className="text-[10px] text-slate-400 mt-0.5">
-                              {p2pConnected ? props.gamePeers[occupant.playerId]?.transport === "relay" ? "● Game connected (relay)" : "● Game connected" : "○ Connecting game…"}
+                              {p2pConnected ? props.gamePeers[occupant.playerId]?.transport === "http" ? "● Game connected (backup)" : props.gamePeers[occupant.playerId]?.transport === "relay" ? "● Game connected (relay)" : "● Game connected" : "○ Connecting game…"}
                             </div>
                           )}
                         </div>

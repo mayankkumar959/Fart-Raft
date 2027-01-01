@@ -56,3 +56,6 @@ DO $$ BEGIN
   ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS rules_key VARCHAR(16) NOT NULL DEFAULT 'classic';
   ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS ghost_path JSONB;
 END $$;
+
+-- Bounded latest-state mailbox used only when real-time connections fail.
+CREATE TABLE IF NOT EXISTS game_relay_states (room_code VARCHAR(8) NOT NULL, player_id VARCHAR(64) NOT NULL, payload JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(room_code,player_id), FOREIGN KEY(room_code,player_id) REFERENCES room_players(room_code,player_id) ON DELETE CASCADE);

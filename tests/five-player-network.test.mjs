@@ -26,13 +26,16 @@ class FakePC{
 globalThis.RTCPeerConnection=FakePC;
 const prevFetch=globalThis.fetch;globalThis.fetch=async()=>({ok:true,json:async()=>({signals:[]})});
 function crew(n){return Array.from({length:n},(_,i)=>({playerId:'p'+i,nickname:'bear'+i,seatIndex:i,isReady:true,isHost:i===0}));}
-function managerSet(n,broken) {
+function managerSet(n,broken,relayBlocked=false) {
  const players=crew(n), managers=new Map(), delivered=[];
  for(const player of players){
   const m=new WebRTCManager('QA1234',player.playerId);managers.set(player.playerId,m);
   m.relay={
-   ensureConnected:async()=>{},hasPeer:id=>managers.has(id),dispose(){},
-   send(ids,raw){for(const id of ids){delivered.push({from:player.playerId,to:id,via:'relay',raw});queueMicrotask(()=>managers.get(id)?.receive(player.playerId,raw,'relay'));}return true;}
+   ensureConnected:async()=>{},hasPeer:id=>!relayBlocked&&managers.has(id),dispose(){},
+   send(ids,raw){if(relayBlocked)return false;for(const id of ids){delivered.push({from:player.playerId,to:id,via:'relay',raw});queueMicrotask(()=>managers.get(id)?.receive(player.playerId,raw,'relay'));}return true;}
+  };
+  m.http={setTargets(){},setFallbackNeeded(){},hasPeer:id=>managers.has(id),dispose(){},
+    send(ids,raw){for(const id of ids){delivered.push({from:player.playerId,to:id,via:'http',raw});queueMicrotask(()=>managers.get(id)?.receive(player.playerId,raw,'http'));}return true;}
   };
  }
  for(const player of players) {
@@ -84,6 +87,7 @@ for(const n of [2,3,4,5,6])test(`${n} players: isolated guests use relay, all se
 test('already-open direct channel silently stalls, fallback resumes both input and snapshots',async()=>{
  const {managers}=managerSet(5,()=>false);
  const host=managers.get('p0'), guest=managers.get('p4'), last=[];
+ for(const m of managers.values())m.pingPeers();await flush();await flush();
  host.onPacket=(id,p)=>last.push(p);
  const e=guest.peers.get('p0');e.lastPongAt=performance.now()-10000;
  // Force elapsed - use a simulated prior opening time if performance clock started recently.
@@ -105,4 +109,32 @@ test('early signal from a not-yet-listed peer cannot block the other four player
  await host.pollSignals();assert.deepEqual(seen,['p1','p2','p3','p4']);assert.equal(host.deferredSignals.length,1);
  globalThis.fetch=prevFetch;
  for(const m of managers.values())m.dispose();
+});
+
+for(const n of [2,3,4,5,6])test(`${n} players: both WebRTC transports blocked, HTTPS fallback passes each seat input and snapshots`,async()=>{
+ const {players,managers,delivered}=managerSet(n,()=>true,true);
+ const host=managers.get('p0'), inputs=[], guests=[];
+ let state;host.onPeerStateChange=s=>state=s;
+ const engine={roomPlayers:players,isHost:true,remoteInputs:new Map(),mode:'coop',seatCount:6,localSeatIndex:0,seatBoost:Array.from({length:6},freshBoost),finished:false,mutators:{noBrake:false},readCoopInput:()=>({thrust:false,brake:false,turn:0,boost:false})};
+ host.onPacket=(id,packet)=>{inputs.push(id);GameEngine.prototype.handleIncomingPacket.call(engine,id,packet);};
+ for(const p of players.slice(1))managers.get(p.playerId).onPacket=()=>guests.push(p.playerId);
+ for(const m of managers.values())m.pingPeers();await flush();await flush();
+ assert.equal(Object.values(state).filter(p=>p.connected&&p.transport==='http').length,n-1);
+ for(const p of players.slice(1))managers.get(p.playerId).sendTo('p0',{type:'input',playerId:p.playerId,seatIndex:p.seatIndex,farting:true,braking:false,lean:0,boost:p.seatIndex===5});
+ await flush();const controls=GameEngine.prototype.computeLocalAndSeatInputs.call(engine,.016);
+ assert.deepEqual(controls.farting,Array.from({length:6},(_,i)=>i>0&&i<n));
+ host.broadcast({type:'snapshot',seatFarting:controls.farting});await flush();
+ assert.equal(inputs.length,n-1);assert.equal(guests.length,n-1);
+ assert.equal(delivered.filter(m=>m.via==='http'&&m.raw.includes('"type":"input"')).length,n-1);
+ for(const m of managers.values())m.dispose();
+});
+test('missing RTCPeerConnection constructor does not prevent HTTP backup roster creation',async()=>{
+ const previous=globalThis.RTCPeerConnection;globalThis.RTCPeerConnection=undefined;
+ try{
+  const {managers}=managerSet(6,()=>true,true);const host=managers.get('p0');let state;
+  host.onPeerStateChange=s=>state=s;
+  for(const m of managers.values())m.pingPeers();await flush();await flush();
+  assert.equal(host.peers.size,5);assert.equal(Object.values(state).filter(s=>s.transport==='http').length,5);
+  for(const m of managers.values())m.dispose();
+ }finally{globalThis.RTCPeerConnection=previous;}
 });

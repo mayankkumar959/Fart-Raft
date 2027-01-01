@@ -1,4 +1,5 @@
 import { GameRelay } from "./game-relay";
+import { GameHttpRelay } from "./game-http-relay";
 import type { CalloutId } from "@/game/features/catalog";
 import type { RunAward, RunMedal } from "@/game/features/awards";
 import type { RoomPlayer, SignalMessage } from "./types";
@@ -68,12 +69,12 @@ export type NetPacket = PlayerInputPacket | WorldSnapshotPacket | GameEventPacke
 export interface GamePeerState {
   connected: boolean;
   pingMs: number | null;
-  transport?: "direct" | "relay" | null;
+  transport?: "direct" | "relay" | "http" | null;
 }
 
 interface PeerEntry {
   playerId: string;
-  pc: RTCPeerConnection;
+  pc: RTCPeerConnection | null;
   dc: RTCDataChannel | null;
   pingSentAt: number | null;
   pingMs: number | null;
@@ -84,6 +85,9 @@ interface PeerEntry {
   relayPingSentAt: number | null;
   relayPingMs: number | null;
   relayPongAt: number;
+  httpPingSentAt: number | null;
+  httpPingMs: number | null;
+  httpPongAt: number;
   pendingIce: RTCIceCandidateInit[];
 }
 
@@ -99,6 +103,7 @@ export class WebRTCManager {
   private disposed = false;
   private deferredSignals: SignalMessage[] = [];
   private relay: GameRelay;
+  private http: GameHttpRelay;
   private sendSeq = 0;
   private receivedSeq = new Map<string, number>();
 
@@ -109,6 +114,7 @@ export class WebRTCManager {
     this.roomCode = roomCode.toUpperCase();
     this.localPlayerId = localPlayerId;
     this.relay = new GameRelay(this.roomCode, this.localPlayerId, (id, raw) => this.receive(id, raw, "relay"), () => this.emitPeerState());
+    this.http = new GameHttpRelay(this.roomCode,this.localPlayerId,(id,raw)=>this.receive(id,raw,"http"),()=>this.emitPeerState());
   }
 
   private getIceServers(): RTCIceServer[] {
@@ -146,6 +152,7 @@ export class WebRTCManager {
     const activeIds = new Set(players.map((p) => p.playerId).filter((id) => id !== this.localPlayerId));
 
     this.activePeerIds = activeIds;
+    this.http.setTargets(activeIds);
     if (activeIds.size) void this.relay.ensureConnected();
 
     for (const [peerId, entry] of Array.from(this.peers.entries())) {
@@ -167,6 +174,7 @@ export class WebRTCManager {
   }
 
   private openDirect(entry: PeerEntry): void {
+    if(!entry.pc)return;
     try {
       const dc = entry.pc.createDataChannel("game-sync", { ordered: false, maxRetransmits: 0 });
       this.setupDataChannel(entry, dc);
@@ -175,7 +183,8 @@ export class WebRTCManager {
   }
 
   private createPeer(remotePlayerId: string): PeerEntry {
-    const pc = new RTCPeerConnection({ iceServers: this.getIceServers() });
+    let pc:RTCPeerConnection|null=null;
+    try {pc=new RTCPeerConnection({iceServers:this.getIceServers()});}catch{}
     const entry: PeerEntry = {
       playerId: remotePlayerId,
       pc,
@@ -185,9 +194,11 @@ export class WebRTCManager {
       makingOffer: false,
       startedAt: performance.now(), openAt: 0, lastPongAt: 0,
       relayPingSentAt: null, relayPingMs: null, relayPongAt: 0,
+      httpPingSentAt:null,httpPingMs:null,httpPongAt:0,
       pendingIce: []
     };
 
+    if(pc){
     pc.onicecandidate = (e) => {
       if (e.candidate && this.peers.get(remotePlayerId) === entry) {
         void this.sendSignal(remotePlayerId, "ice", e.candidate.toJSON());
@@ -199,6 +210,7 @@ export class WebRTCManager {
     };
 
     pc.onconnectionstatechange = () => { if (this.peers.get(remotePlayerId) === entry) this.emitPeerState(); };
+    }
     this.peers.set(remotePlayerId, entry);
     return entry;
   }
@@ -212,13 +224,14 @@ export class WebRTCManager {
     };
   }
 
-  private receive(id: string, raw: string, transport: "direct" | "relay"): void {
+  private receive(id: string, raw: string, transport: "direct" | "relay" | "http"): void {
     const entry = this.peers.get(id);
     if (!entry || !this.activePeerIds.has(id) || this.disposed) return;
     try {
       if (raw.startsWith("ping:")) {
         const reply = "pong:" + raw.slice(5);
-        if (transport === "relay") this.relay.send([id], reply, true);
+        if (transport === "http") this.http.send([id],reply);
+        else if (transport === "relay") this.relay.send([id], reply, true);
         else if (entry.dc?.readyState === "open") entry.dc.send(reply);
         return;
       }
@@ -228,6 +241,8 @@ export class WebRTCManager {
           entry.pingMs = Math.round(now - entry.pingSentAt); entry.pingSentAt = null; entry.lastPongAt = now;
         } else if (transport === "relay" && entry.relayPingSentAt !== null && raw === `pong:${entry.relayPingSentAt}`) {
           entry.relayPingMs = Math.round(now - entry.relayPingSentAt); entry.relayPingSentAt = null; entry.relayPongAt = now;
+        } else if(transport==="http"&&entry.httpPingSentAt!==null&&raw===`pong:${entry.httpPingSentAt}`){
+          entry.httpPingMs=Math.round(now-entry.httpPingSentAt);entry.httpPingSentAt=null;entry.httpPongAt=now;
         }
         this.emitPeerState();
         return;
@@ -244,7 +259,7 @@ export class WebRTCManager {
   }
 
   private async createAndSendOffer(entry: PeerEntry): Promise<void> {
-    if (entry.makingOffer) return;
+    if (entry.makingOffer || !entry.pc) return;
     try {
       entry.makingOffer = true;
       const offer = await entry.pc.createOffer();
@@ -306,7 +321,7 @@ export class WebRTCManager {
 
   private async handleSignal(sig: SignalMessage): Promise<void> {
     let entry = this.peers.get(sig.fromPlayerId);
-    if (!this.activePeerIds.has(sig.fromPlayerId) || !entry) return;
+    if (!this.activePeerIds.has(sig.fromPlayerId) || !entry?.pc) return;
     try {
       if (sig.signalType === "offer") {
         const desc = sig.payload as RTCSessionDescriptionInit;
@@ -316,7 +331,8 @@ export class WebRTCManager {
         }
         if (entry.pc.remoteDescription || entry.pc.connectionState === "failed" || entry.pc.connectionState === "closed") {
           const old = entry; this.closePeer(old); entry = this.createPeer(sig.fromPlayerId);
-          entry.relayPingMs = old.relayPingMs; entry.relayPongAt = old.relayPongAt;
+          entry.relayPingMs = old.relayPingMs; entry.relayPongAt = old.relayPongAt; entry.httpPingMs=old.httpPingMs;entry.httpPongAt=old.httpPongAt;
+          if(!entry.pc)return;
         }
         await entry.pc.setRemoteDescription(new RTCSessionDescription(desc));
         for (const cand of entry.pendingIce) {
@@ -358,6 +374,8 @@ export class WebRTCManager {
     try { entry.dc.send(raw); return true; } catch { return false; }
   }
 
+  private relayUsable(entry:PeerEntry,now=performance.now()):boolean {return this.relay.hasPeer(entry.playerId)&&entry.relayPongAt>0&&now-entry.relayPongAt<5500;}
+
   private encodePacket(packet: NetPacket): string {
     if (packet.type === "event") return JSON.stringify(packet);
     this.sendSeq = Math.max(this.sendSeq + 1, Date.now() * 1000);
@@ -366,27 +384,36 @@ export class WebRTCManager {
 
   public broadcast(packet: NetPacket): void {
     const raw = this.encodePacket(packet);
-    const fallback: string[] = [];
-    for (const entry of this.peers.values()) if (!this.sendDirect(entry, raw)) fallback.push(entry.playerId);
-    // One SFU datagram for all missing direct links, not one HTTP request per player.
-    if (fallback.length) this.relay.send(fallback, raw, packet.type === "event" || raw.length > 1000);
+    const fallback: string[] = [], https: string[] = [];
+    for (const entry of this.peers.values()) {
+      if (this.sendDirect(entry,raw)) continue;
+      if(this.relayUsable(entry)) fallback.push(entry.playerId); else https.push(entry.playerId);
+    }
+    if (fallback.length && !this.relay.send(fallback, raw, packet.type === "event" || raw.length > 1000)) https.push(...fallback);
+    if(https.length)this.http.send(https,raw);
   }
 
   public sendTo(targetPlayerId: string, packet: NetPacket): void {
     const entry = this.peers.get(targetPlayerId);
     if (!entry) return;
     const raw = this.encodePacket(packet);
-    if (!this.sendDirect(entry, raw)) this.relay.send([targetPlayerId], raw, packet.type === "event" || raw.length > 1000);
+    if(this.sendDirect(entry,raw))return;
+    if(this.relayUsable(entry)&&this.relay.send([targetPlayerId],raw,packet.type==="event"||raw.length>1000))return;
+    this.http.send([targetPlayerId],raw);
   }
 
   private pingPeers(): void {
     const now = performance.now();
+    this.http.setFallbackNeeded([...this.peers.values()].some(e=>!this.directUsable(e,now)&&!this.relayUsable(e,now)));
     for (const entry of this.peers.values()) {
       if (entry.dc?.readyState === "open" && (entry.pingSentAt === null || now - entry.pingSentAt >= 3000)) {
         try { entry.dc.send(`ping:${now}`); entry.pingSentAt = now; } catch { entry.pingMs = null; }
       }
       if (this.relay.hasPeer(entry.playerId) && (entry.relayPingSentAt === null || now - entry.relayPingSentAt >= 3000)) {
         if (this.relay.send([entry.playerId], `ping:${now}`, true)) entry.relayPingSentAt = now;
+      }
+      if(!this.directUsable(entry,now)&&!this.relayUsable(entry,now)&&(entry.httpPingSentAt===null||now-entry.httpPingSentAt>=3000)){
+        if(this.http.send([entry.playerId],`ping:${now}`))entry.httpPingSentAt=now;
       }
     }
     this.emitPeerState();
@@ -397,10 +424,12 @@ export class WebRTCManager {
     for (const [id, entry] of this.peers) {
       if (this.localPlayerId >= id || this.directUsable(entry) || entry.makingOffer || now - entry.startedAt < 12500) continue;
       // A healthy SFU link already carries gameplay. Don't churn ICE on restricted networks.
-      if (this.relay.hasPeer(id) && entry.relayPongAt > 0 && now - entry.relayPongAt < 5000) continue;
+      if (this.relayUsable(entry,now)) continue;
+      // Continue eventual recovery from HTTPS to genuinely real-time paths, without replacing a live peer too often.
+      if(this.http.hasPeer(id)&&now-entry.startedAt<30000)continue;
       this.closePeer(entry);
       const next = this.createPeer(id);
-      next.relayPingMs = entry.relayPingMs; next.relayPongAt = entry.relayPongAt;
+      next.relayPingMs = entry.relayPingMs; next.relayPongAt = entry.relayPongAt;next.httpPingMs=entry.httpPingMs;next.httpPongAt=entry.httpPongAt;
       this.openDirect(next);
     }
   }
@@ -410,9 +439,10 @@ export class WebRTCManager {
     const now = performance.now();
     this.onPeerStateChange?.(Object.fromEntries(Array.from(this.peers, ([id, entry]) => {
       const direct = this.directUsable(entry, now);
-      const relay = this.relay.hasPeer(id) && entry.relayPongAt > 0 && now - entry.relayPongAt < 5500;
-      return [id, { connected: direct || relay, pingMs: direct ? entry.pingMs : relay ? entry.relayPingMs : null,
-        transport: direct ? "direct" : relay ? "relay" : null }];
+      const relay = this.relayUsable(entry,now);
+      const http=this.http.hasPeer(id)&&entry.httpPongAt>0&&now-entry.httpPongAt<7000;
+      return [id, { connected: direct || relay || http, pingMs: direct ? entry.pingMs : relay ? entry.relayPingMs : http ? entry.httpPingMs : null,
+        transport: direct ? "direct" : relay ? "relay" : http ? "http" : null }];
     })));
   }
 
@@ -421,13 +451,14 @@ export class WebRTCManager {
       entry.dc?.close();
     } catch {}
     try {
-      entry.pc.close();
+      entry.pc?.close();
     } catch {}
   }
 
   public dispose(): void {
     this.disposed = true;
     this.relay.dispose();
+    this.http.dispose();
     this.deferredSignals = [];
     this.receivedSeq.clear();
     if (this.pollTimer) clearInterval(this.pollTimer);

@@ -20,6 +20,7 @@ export interface WorldSnapshotPacket {
   elapsedMs: number;
   runActive: boolean;
   checkpointIndex: number;
+  trackSampleIndex?: number;
   popsCount: number;
   popTimer: number;
   worldTime: number;

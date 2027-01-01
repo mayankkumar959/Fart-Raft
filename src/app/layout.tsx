@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Fredoka } from "next/font/google";
 import "./globals.css";
 
@@ -7,6 +7,12 @@ const fredoka = Fredoka({
   weight: ["400", "500", "600", "700"],
   variable: "--font-fredoka"
 });
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover"
+};
 
 export const metadata: Metadata = {
   title: "Fart Raft — 2–6 Player Co-op",

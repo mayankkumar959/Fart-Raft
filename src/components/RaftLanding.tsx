@@ -115,7 +115,7 @@ export function RaftLanding(props: RaftLandingProps) {
                 </button>
                 <details>
                   <summary>How to play <ChevronDown size={15} aria-hidden="true" /></summary>
-                  <p>Press Space to push the raft. Use A and D to turn and S to brake. Turn on your mic to coordinate with the crew.</p>
+                  <p>On a phone, use the on-screen Thrust, Brake and turn buttons. On a keyboard, press Space to thrust, A and D to turn, and S to brake. Use voice chat to coordinate.</p>
                 </details>
               </div>
             </div>

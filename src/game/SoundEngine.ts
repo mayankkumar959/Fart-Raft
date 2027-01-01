@@ -11,17 +11,26 @@ export class SoundEngine {
     if (typeof window === "undefined") return;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : 0.72;
       this.masterGain.connect(this.ctx.destination);
     }
     if (this.ctx.state === "suspended") {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => {});
     }
     if (!this.ambientStarted) {
       this.startWaterAmbience();
     }
+  }
+
+  public dispose(): void {
+    if (this.ctx && this.ctx.state !== "closed") void this.ctx.close().catch(() => {});
+    this.ctx = null;
+    this.masterGain = null;
+    this.ambientGain = null;
+    this.ambientStarted = false;
   }
 
   public setMuted(mute: boolean): void {

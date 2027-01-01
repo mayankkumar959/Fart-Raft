@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RoomPlayer } from "@/lib/types";
 import type { WebRTCManager } from "@/lib/webrtc";
 import { GameEngine } from "@/game/GameEngine";
@@ -16,7 +16,10 @@ interface GameCanvasProps {
   soloScheme: SoloControlScheme;
   webrtc: WebRTCManager | null;
   engineRef: React.MutableRefObject<GameEngine | null>;
+  sfxMuted: boolean;
+  onExitToLobby: () => void;
   onHudUpdate: (hud: GameHudState) => void;
+  onRunReset: () => void;
   onRunFinished: (summary: RunFinishSummary) => void;
 }
 
@@ -30,37 +33,67 @@ export function GameCanvas({
   soloScheme,
   webrtc,
   engineRef,
+  sfxMuted,
+  onExitToLobby,
   onHudUpdate,
+  onRunReset,
   onRunFinished
 }: GameCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [graphicsError, setGraphicsError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
-    const engine = new GameEngine({
-      container: el,
-      mode,
-      localPlayerId,
-      localNickname,
-      localSeatIndex,
-      isHost,
-      roomPlayers,
-      soloScheme,
-      webrtc,
-      onHudUpdate,
-      onRunFinished
-    });
+    let engine: GameEngine;
+    try {
+      engine = new GameEngine({
+        container: el,
+        mode,
+        localPlayerId,
+        localNickname,
+        localSeatIndex,
+        isHost,
+        roomPlayers,
+        soloScheme,
+        webrtc,
+        onHudUpdate,
+        onRunReset,
+        onRunFinished
+      });
+    } catch {
+      setGraphicsError("Your browser couldn’t start 3D graphics.");
+      return;
+    }
+    engine.sound.setMuted(sfxMuted);
     engineRef.current = engine;
 
-    return () => {
+    const canvas = el.querySelector("canvas");
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      canvas?.removeEventListener("webglcontextlost", onContextLost);
       engine.dispose();
       engineRef.current = null;
     };
-    // Intentionally mount engine once per active match session
+    function onContextLost(event: Event) {
+      event.preventDefault();
+      stop();
+      setGraphicsError("The browser paused 3D graphics.");
+    }
+    canvas?.addEventListener("webglcontextlost", onContextLost);
+
+    return stop;
+    // Intentionally mount engine once per active match session or explicit graphics retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, localPlayerId]);
+  }, [mode, localPlayerId, attempt]);
+
+  useEffect(() => {
+    engineRef.current?.sound.setMuted(sfxMuted);
+  }, [sfxMuted, engineRef]);
 
   useEffect(() => {
     engineRef.current?.updateRoomPlayers(roomPlayers, isHost, localSeatIndex);
@@ -70,5 +103,25 @@ export function GameCanvas({
     engineRef.current?.setSoloScheme(soloScheme);
   }, [soloScheme, engineRef]);
 
-  return <div ref={containerRef} className="fixed inset-0 w-full h-full z-10 cursor-pointer" />;
+  return (
+    <>
+      <div ref={containerRef} className="fixed inset-0 z-10 touch-none cursor-pointer" />
+      {graphicsError && (
+        <div className="game-safe-area fixed inset-0 z-30 grid place-items-center overflow-y-auto bg-slate-950/80">
+          <div className="w-full max-w-sm rounded-2xl bg-slate-900 p-5 text-white" role="alert">
+            <p className="text-lg font-bold">{graphicsError}</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button type="button" className="min-h-11 rounded-xl bg-lime-300 px-4 font-bold text-slate-950"
+                onClick={() => { setGraphicsError(null); setAttempt((previous) => previous + 1); }}>
+                Retry graphics
+              </button>
+              <button type="button" className="min-h-11 rounded-xl border border-white/40 px-4 font-bold" onClick={onExitToLobby}>
+                Back to lobby
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }

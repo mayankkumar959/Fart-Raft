@@ -71,10 +71,10 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-gradient-to-b from-sky-500/85 via-cyan-500/75 to-emerald-500/80 backdrop-blur-sm overflow-y-auto">
+    <div className="game-safe-area fixed inset-0 z-30 flex justify-center bg-gradient-to-b from-sky-500/85 via-cyan-500/75 to-emerald-500/80 backdrop-blur-sm overflow-y-auto">
       <div className="w-full max-w-5xl my-auto grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Main Game / Room Card */}
-        <div className="lg:col-span-7 bg-white/95 border-4 border-slate-900 rounded-[2rem] p-6 cartoon-card">
+        <div className="lg:col-span-7 bg-white/95 border-4 border-slate-900 rounded-[2rem] p-4 sm:p-6 cartoon-card">
           {/* Header Logo */}
           <div className="flex items-center justify-between gap-3 mb-5">
             <div>

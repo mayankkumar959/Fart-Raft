@@ -7,7 +7,7 @@ import type { RunFinishSummary } from "@/game/types";
 interface VictoryModalProps {
   summary: RunFinishSummary;
   savedToLeaderboard: boolean;
-  onPlayAgain: () => void;
+  onPlayAgain?: () => void;
   onBackToLobby: () => void;
 }
 
@@ -18,9 +18,9 @@ export function VictoryModal({
   onBackToLobby
 }: VictoryModalProps) {
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
-      <div className="w-full max-w-md bg-white border-4 border-slate-900 rounded-[2rem] p-6 text-center cartoon-card">
-        <div className="w-16 h-16 mx-auto rounded-3xl bg-amber-400 border-[3px] border-slate-900 flex items-center justify-center mb-3 animate-bounce">
+    <div className="game-safe-area fixed inset-0 z-40 flex justify-center overflow-y-auto bg-slate-950/70">
+      <div className="my-auto w-full max-w-md bg-white border-4 border-slate-900 rounded-[2rem] p-4 sm:p-6 text-center cartoon-card">
+        <div className="w-16 h-16 mx-auto rounded-3xl bg-amber-400 border-[3px] border-slate-900 flex items-center justify-center mb-3 motion-safe:animate-bounce">
           <Trophy className="w-9 h-9 text-slate-950" />
         </div>
 
@@ -50,13 +50,16 @@ export function VictoryModal({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <button
-            onClick={onPlayAgain}
-            className="cartoon-btn py-3.5 rounded-2xl bg-lime-400 hover:bg-lime-300 border-2 border-slate-900 font-extrabold text-slate-950 flex items-center justify-center gap-1.5"
-          >
-            <RotateCcw className="w-4 h-4" /> PLAY AGAIN
-          </button>
+        {!onPlayAgain && <p className="mb-3 text-sm text-slate-600">Waiting for the host to start another run.</p>}
+        <div className={`grid gap-3 ${onPlayAgain ? "grid-cols-2" : "grid-cols-1"}`}>
+          {onPlayAgain && (
+            <button
+              onClick={onPlayAgain}
+              className="cartoon-btn py-3.5 rounded-2xl bg-lime-400 hover:bg-lime-300 border-2 border-slate-900 font-extrabold text-slate-950 flex items-center justify-center gap-1.5"
+            >
+              <RotateCcw className="w-4 h-4" /> PLAY AGAIN
+            </button>
+          )}
           <button
             onClick={onBackToLobby}
             className="cartoon-btn py-3.5 rounded-2xl bg-sky-400 hover:bg-sky-300 border-2 border-slate-900 font-extrabold text-slate-950 flex items-center justify-center gap-1.5"

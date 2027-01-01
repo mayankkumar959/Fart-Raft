@@ -12,6 +12,11 @@ body {
   touch-action: manipulation;
 }
 
+.game-safe-area {
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
 .cartoon-card {
   box-shadow: 0 8px 0 rgba(15, 23, 42, 0.25), 0 18px 40px rgba(15, 23, 42, 0.28);
 }

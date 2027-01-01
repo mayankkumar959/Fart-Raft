@@ -15,7 +15,7 @@ import {
   SPIKE_BORDER_INSET,
   type CourseLayout
 } from "./TrackData";
-import type { GameHudState, GameMode, RunFinishSummary, SeatDisplayState, SoloControlScheme } from "./types";
+import { NEUTRAL_TOUCH_INPUT, type GameHudState, type GameMode, type RunFinishSummary, type SeatDisplayState, type SoloControlScheme, type TouchDriveInput } from "./types";
 
 interface RemoteSeatInput {
   farting: boolean;
@@ -35,6 +35,7 @@ export interface GameEngineConfig {
   soloScheme: SoloControlScheme;
   webrtc?: WebRTCManager | null;
   onHudUpdate: (hud: GameHudState) => void;
+  onRunReset: () => void;
   onRunFinished: (summary: RunFinishSummary) => void;
 }
 
@@ -61,6 +62,7 @@ export class GameEngine {
   private webrtc: WebRTCManager | null;
 
   private onHudUpdate: (hud: GameHudState) => void;
+  private onRunReset: () => void;
   private onRunFinished: (summary: RunFinishSummary) => void;
 
   // Physics State (Host-Authoritative)
@@ -96,8 +98,9 @@ export class GameEngine {
 
   // Keyboard & Pointer Input State
   private keys: Set<string> = new Set();
-  private mouseFartHeld = false;
-  private touchAction: { fart: boolean; brake: boolean; lean: number } = { fart: false, brake: false, lean: 0 };
+  private mouseFartPointer: number | null = null;
+  private touchAction = NEUTRAL_TOUCH_INPUT;
+  private readonly touchScreen = window.matchMedia("(pointer: coarse)").matches;
 
   // Smooth Camera Rig
   private camPos = new THREE.Vector3(0, 14, 22);
@@ -116,7 +119,7 @@ export class GameEngine {
   private handleKeyDown: (e: KeyboardEvent) => void;
   private handleKeyUp: (e: KeyboardEvent) => void;
   private handlePointerDown: (e: PointerEvent) => void;
-  private handlePointerUp: () => void;
+  private handlePointerUp: (event: PointerEvent) => void;
 
   constructor(cfg: GameEngineConfig) {
     this.container = cfg.container;
@@ -135,14 +138,13 @@ export class GameEngine {
     this.roomPlayers = cfg.roomPlayers;
     this.webrtc = cfg.webrtc ?? null;
     this.onHudUpdate = cfg.onHudUpdate;
+    this.onRunReset = cfg.onRunReset;
     this.onRunFinished = cfg.onRunFinished;
 
     this.sound = new SoundEngine();
 
     // Renderer
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(this.container.clientWidth || window.innerWidth, this.container.clientHeight || window.innerHeight);
+    this.renderer = new THREE.WebGLRenderer({ antialias: !this.touchScreen, powerPreference: "high-performance" });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -155,8 +157,8 @@ export class GameEngine {
     this.scene.fog = new THREE.Fog("#87dcff", 78, 195);
 
     // Camera
-    const aspect = (this.container.clientWidth || 1280) / Math.max(1, this.container.clientHeight || 720);
-    this.camera = new THREE.PerspectiveCamera(52, aspect, 0.5, 320);
+    this.camera = new THREE.PerspectiveCamera(52, 1, 0.5, 320);
+    this.resizeRenderer();
 
     // Warm Cartoon Lighting
     const hemi = new THREE.HemisphereLight("#e0f7ff", "#f3a252", 0.95);
@@ -165,8 +167,8 @@ export class GameEngine {
     const sun = new THREE.DirectionalLight("#fff8e6", 1.35);
     sun.position.set(45, 75, 35);
     sun.castShadow = true;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
+    const shadowResolution = this.touchScreen ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowResolution, shadowResolution);
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 260;
     const d = 85;
@@ -190,14 +192,16 @@ export class GameEngine {
 
     // Input Listeners
     this.handleKeyDown = (e: KeyboardEvent) => {
-      if (["INPUT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select")
+          || (e.code === "Space" && target.closest("button, a, summary")))) return;
       this.sound.unlock();
       const code = e.code;
       if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(code)) {
         e.preventDefault();
       }
       this.keys.add(code);
-      if (code === "KeyR" && (this.mode === "solo" || this.isHost)) {
+      if (code === "KeyR" && !e.repeat && (this.mode === "solo" || this.isHost)) {
         this.resetFullRun();
       }
     };
@@ -207,27 +211,27 @@ export class GameEngine {
     this.handlePointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       this.sound.unlock();
-      if (this.mode === "coop") {
-        this.mouseFartHeld = true;
+      if (this.mode === "coop" && e.pointerType !== "touch") {
+        this.mouseFartPointer = e.pointerId;
+        this.renderer.domElement.setPointerCapture(e.pointerId);
       }
     };
-    this.handlePointerUp = () => {
-      this.mouseFartHeld = false;
+    this.handlePointerUp = (event) => {
+      if (event.pointerId === this.mouseFartPointer) this.mouseFartPointer = null;
     };
 
     window.addEventListener("keydown", this.handleKeyDown);
     window.addEventListener("keyup", this.handleKeyUp);
     this.renderer.domElement.addEventListener("pointerdown", this.handlePointerDown);
-    window.addEventListener("pointerup", this.handlePointerUp);
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener("pointerup", this.handlePointerUp);
+    canvas.addEventListener("pointercancel", this.handlePointerUp);
+    canvas.addEventListener("lostpointercapture", this.handlePointerUp);
+    window.addEventListener("blur", this.clearInputs);
+    window.addEventListener("pagehide", this.clearInputs);
+    document.addEventListener("visibilitychange", this.handleVisibility);
 
-    // Responsive Resize
-    this.resizeObserver = new ResizeObserver(() => {
-      const w = this.container.clientWidth || window.innerWidth;
-      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-      this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
-      this.renderer.setSize(w, h);
-    });
+    this.resizeObserver = new ResizeObserver(this.resizeRenderer);
     this.resizeObserver.observe(this.container);
 
     // Start Loop
@@ -235,10 +239,33 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
+  private resizeRenderer = (): void => {
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = width / height;
+    this.camera.fov = this.touchScreen && height > width ? 62 : 52;
+    this.camera.updateProjectionMatrix();
+    const maxPixelRatio = this.touchScreen ? Math.min(1.4, Math.sqrt(1_250_000 / (width * height))) : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+    this.renderer.setSize(width, height);
+  };
+
+  private clearInputs = (): void => {
+    this.keys.clear();
+    this.mouseFartPointer = null;
+    this.touchAction = NEUTRAL_TOUCH_INPUT;
+    if (this.mode === "coop" && !this.isHost) this.sendGuestInput(false, false, 0);
+  };
+
+  private handleVisibility = (): void => {
+    if (document.hidden) this.clearInputs();
+  };
+
   public setSoloScheme(scheme: SoloControlScheme): void {
+    if (this.mode !== "solo" || scheme === this.soloScheme) return;
     this.soloScheme = scheme;
     this.showBanner(
-      scheme === "smart" ? "SMART STEERING: WASD pushes direction!" : "4-BEAR CHAOS: 1/2/3/4 or WASD fires each bear!",
+      scheme === "smart" ? "SMART STEERING: move in any direction" : "4-BEAR CHAOS: each direction fires one bear",
       "info",
       2.6
     );
@@ -277,9 +304,13 @@ export class GameEngine {
     this.seatSpeaking = next;
   }
 
-  public setTouchControls(patch: Partial<{ fart: boolean; brake: boolean; lean: number }>): void {
-    this.sound.unlock();
-    this.touchAction = { ...this.touchAction, ...patch };
+  public setTouchControls(input: TouchDriveInput): void {
+    this.touchAction = input;
+    if (input.thrust || input.brake || input.horizontal || input.vertical || input.turn) this.sound.unlock();
+    if (this.mode === "coop" && !this.isHost) {
+      const { thrust, brake, turn } = this.readCoopInput();
+      this.sendGuestInput(thrust, brake, turn);
+    }
   }
 
   public handleIncomingPacket(fromPlayerId: string, packet: NetPacket): void {
@@ -317,13 +348,20 @@ export class GameEngine {
     this.elapsedMs = s.elapsedMs;
     this.runActive = s.runActive;
     this.checkpointIndex = s.checkpointIndex;
+    const sampleIndex = s.trackSampleIndex;
+    this.nearestSampleIdx = sampleIndex !== undefined && Number.isInteger(sampleIndex) &&
+      sampleIndex >= 0 && sampleIndex < this.layout.samples.length
+      ? sampleIndex
+      : findNearestTrackSample(this.layout.samples, s.x, s.z, this.nearestSampleIdx).sample.index;
     this.popsCount = s.popsCount;
     this.popTimer = s.popTimer;
     this.worldTime = s.worldTime;
     this.seatFarting = [...s.seatFarting];
     this.seatBraking = [...s.seatBraking];
     this.seatPressure = [...s.seatPressure];
-    this.finished = s.finished;
+    const restarted = this.finished && !s.finished && s.elapsedMs < 500 && s.checkpointIndex === 0;
+    if (restarted) this.onRunReset();
+    this.finished = s.finished || (this.finished && !restarted);
     this.raftRig.root.visible = this.popTimer <= 0;
     this.trackRig.setCheckpointActivated(this.checkpointIndex);
   }
@@ -343,6 +381,7 @@ export class GameEngine {
       const cp = this.layout.checkpoints[idx];
       this.showBanner(`CHECKPOINT ${idx}/${this.layout.checkpoints.length - 1}: ${cp?.label ?? ""}`, "success", 2.2);
     } else if (ev.event === "finish") {
+      this.finished = true;
       this.sound.playVictoryFanfare();
       this.particles.spawnVictoryConfetti(this.rx, this.rz);
       this.showBanner("FINISH! AMAZING RUN!", "success", 4.0);
@@ -354,11 +393,15 @@ export class GameEngine {
         playerCount: Math.max(1, this.roomPlayers.length)
       });
     } else if (ev.event === "reset") {
+      this.finished = false;
+      this.onRunReset();
       this.showBanner("RUN RESTARTED!", "info", 1.8);
     }
   }
 
   public resetFullRun(): void {
+    if (this.mode === "coop" && !this.isHost) return;
+    this.onRunReset();
     this.elapsedMs = 0;
     this.runActive = false;
     this.finished = false;
@@ -448,6 +491,26 @@ export class GameEngine {
     return this.roomPlayers.map((p) => p.nickname);
   }
 
+  private readCoopInput() {
+    return {
+      thrust: this.keys.has("Space") || this.keys.has("KeyW") || this.keys.has("ArrowUp") ||
+        this.mouseFartPointer !== null || this.touchAction.thrust,
+      brake: this.keys.has("KeyS") || this.keys.has("ArrowDown") ||
+        this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake,
+      turn: Math.sign(Number(this.keys.has("KeyA") || this.keys.has("ArrowLeft")) -
+        Number(this.keys.has("KeyD") || this.keys.has("ArrowRight")) + this.touchAction.turn)
+    };
+  }
+
+  private sendGuestInput(farting: boolean, braking: boolean, lean: number): void {
+    const host = this.roomPlayers.find((player) => player.isHost);
+    if (!host) return;
+    const packet: PlayerInputPacket = {
+      type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex, farting, braking, lean
+    };
+    this.webrtc?.sendTo(host.playerId, packet);
+  }
+
   private computeLocalAndSeatInputs(dt: number): {
     farting: boolean[];
     braking: boolean[];
@@ -458,14 +521,13 @@ export class GameEngine {
     const leans = Array<number>(this.seatCount).fill(0);
 
     if (this.mode === "solo") {
-      const up = this.keys.has("KeyW") || this.keys.has("ArrowUp");
-      const down = this.keys.has("KeyS") || this.keys.has("ArrowDown");
-      const left = this.keys.has("KeyA") || this.keys.has("ArrowLeft");
-      const right = this.keys.has("KeyD") || this.keys.has("ArrowRight");
+      const up = this.keys.has("KeyW") || this.keys.has("ArrowUp") || this.touchAction.vertical > 0;
+      const down = this.keys.has("KeyS") || this.keys.has("ArrowDown") || this.touchAction.vertical < 0;
+      const left = this.keys.has("KeyA") || this.keys.has("ArrowLeft") || this.touchAction.horizontal < 0;
+      const right = this.keys.has("KeyD") || this.keys.has("ArrowRight") || this.touchAction.horizontal > 0;
       const brakeKey = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake;
-      const spinLeft = this.keys.has("KeyQ");
-      const spinRight = this.keys.has("KeyE");
-      const megaBoost = this.keys.has("Space") || this.touchAction.fart;
+      const spin = Math.sign(Number(this.keys.has("KeyQ")) - Number(this.keys.has("KeyE")) + this.touchAction.turn);
+      const megaBoost = this.keys.has("Space") || this.touchAction.thrust;
 
       if (this.soloScheme === "smart") {
         // Desired thrust direction relative to camera forward & right!
@@ -511,58 +573,25 @@ export class GameEngine {
           }
         }
 
-        if (brakeKey) {
-          braking[0] = braking[1] = braking[2] = braking[3] = true;
-        }
-        if (spinLeft) leans[0] = 1;
-        if (spinRight) leans[0] = -1;
       } else {
         // 4-Bear Direct Chaos Mode: each key fires a specific bear seat directly!
         farting[0] = up || this.keys.has("Digit1") || megaBoost;
         farting[1] = right || this.keys.has("Digit2");
         farting[2] = down || this.keys.has("Digit3");
         farting[3] = left || this.keys.has("Digit4");
-        if (brakeKey) {
-          braking[0] = braking[1] = braking[2] = braking[3] = true;
-        }
-        if (spinLeft) leans[0] = 1;
-        if (spinRight) leans[0] = -1;
       }
+      if (brakeKey) braking.fill(true);
+      leans[0] = spin;
       return { farting, braking, leans };
     }
 
     // CO-OP MULTIPLAYER MODE
-    const localFart =
-      this.keys.has("Space") ||
-      this.keys.has("KeyW") ||
-      this.keys.has("ArrowUp") ||
-      this.mouseFartHeld ||
-      this.touchAction.fart;
-    const localBrake =
-      this.keys.has("KeyS") ||
-      this.keys.has("ArrowDown") ||
-      this.keys.has("ShiftLeft") ||
-      this.touchAction.brake;
-    const localLean =
-      (this.keys.has("KeyA") || this.keys.has("ArrowLeft") ? 1 : 0) +
-      (this.keys.has("KeyD") || this.keys.has("ArrowRight") ? -1 : 0) +
-      this.touchAction.lean;
-
-    // Non-host streams local input to Host via WebRTC DataChannel
+    const { thrust: localFart, brake: localBrake, turn: localLean } = this.readCoopInput();
     if (!this.isHost) {
       this.netSyncAccum += dt;
       if (this.netSyncAccum >= 0.033) {
         this.netSyncAccum = 0;
-        const pkt: PlayerInputPacket = {
-          type: "input",
-          playerId: this.localPlayerId,
-          seatIndex: this.localSeatIndex,
-          farting: localFart,
-          braking: localBrake,
-          lean: Math.max(-1, Math.min(1, localLean))
-        };
-        const host = this.roomPlayers.find((player) => player.isHost);
-        if (host) this.webrtc?.sendTo(host.playerId, pkt);
+        this.sendGuestInput(localFart, localBrake, localLean);
       }
       return { farting: this.seatFarting, braking: this.seatBraking, leans };
     }
@@ -573,7 +602,7 @@ export class GameEngine {
       if (s === this.localSeatIndex) {
         farting[s] = localFart;
         braking[s] = localBrake;
-        leans[s] = Math.max(-1, Math.min(1, localLean));
+        leans[s] = localLean;
       } else {
         const rem = this.roomPlayers.some((player) => player.seatIndex === s) ? this.remoteInputs.get(s) : undefined;
         if (rem && now - rem.updatedAt < 1200) {
@@ -827,7 +856,7 @@ export class GameEngine {
     this.camForward.lerp(desiredFwd, Math.min(1, dt * 2.6)).normalize();
 
     const followDist = 15.8;
-    const followHeight = 13.6;
+    const followHeight = this.touchScreen && this.camera.aspect < 1 ? 15 : 13.6;
 
     const targetPos = new THREE.Vector3(
       this.rx - this.camForward.x * followDist,
@@ -885,7 +914,7 @@ export class GameEngine {
         speaking: this.seatSpeaking[i],
         pressure: this.seatPressure[i]
       };
-    }) as [SeatDisplayState, SeatDisplayState, SeatDisplayState, SeatDisplayState];
+    });
 
     this.onHudUpdate({
       elapsedMs: this.elapsedMs,
@@ -926,6 +955,7 @@ export class GameEngine {
             elapsedMs: this.elapsedMs,
             runActive: this.runActive,
             checkpointIndex: this.checkpointIndex,
+            trackSampleIndex: this.nearestSampleIdx,
             popsCount: this.popsCount,
             popTimer: this.popTimer,
             worldTime: this.worldTime,
@@ -990,10 +1020,19 @@ export class GameEngine {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener("keydown", this.handleKeyDown);
     window.removeEventListener("keyup", this.handleKeyUp);
-    this.renderer.domElement.removeEventListener("pointerdown", this.handlePointerDown);
-    window.removeEventListener("pointerup", this.handlePointerUp);
+    const canvas = this.renderer.domElement;
+    canvas.removeEventListener("pointerdown", this.handlePointerDown);
+    canvas.removeEventListener("pointerup", this.handlePointerUp);
+    canvas.removeEventListener("pointercancel", this.handlePointerUp);
+    canvas.removeEventListener("lostpointercapture", this.handlePointerUp);
+    window.removeEventListener("blur", this.clearInputs);
+    window.removeEventListener("pagehide", this.clearInputs);
+    document.removeEventListener("visibilitychange", this.handleVisibility);
+    this.clearInputs();
     this.resizeObserver.disconnect();
+    this.sound.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }

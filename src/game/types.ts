@@ -1,6 +1,18 @@
 export type GameMode = "solo" | "coop";
 export type SoloControlScheme = "smart" | "chaos";
 
+export interface TouchDriveInput {
+  thrust: boolean;
+  brake: boolean;
+  horizontal: number;
+  vertical: number;
+  turn: number;
+}
+
+export const NEUTRAL_TOUCH_INPUT: TouchDriveInput = {
+  thrust: false, brake: false, horizontal: 0, vertical: 0, turn: 0
+};
+
 export interface SeatDisplayState {
   seatIndex: number;
   name: string;

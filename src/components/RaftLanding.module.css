@@ -3,6 +3,7 @@
   inset: 0;
   z-index: 30;
   overflow: auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: #edf5eb;
   color: #183631;
   font-family: "Segoe UI", Arial, sans-serif;

@@ -5,7 +5,7 @@ import { BEAR_SLOTS, type RoomState } from "@/lib/types";
 import { WebRTCManager, type GamePeerState } from "@/lib/webrtc";
 import { useLiveKitVoice } from "@/lib/use-livekit-voice";
 import type { GameEngine } from "@/game/GameEngine";
-import type { GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from "@/game/types";
+import type { TouchDriveInput, GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from "@/game/types";
 import { GameCanvas } from "@/components/GameCanvas";
 import { InGameHUD } from "@/components/InGameHUD";
 import { LobbyOverlay } from "@/components/LobbyOverlay";
@@ -333,8 +333,18 @@ export default function HomePage() {
     ? guestPings.length ? Math.max(...guestPings) : null
     : gamePeers[room?.hostPlayerId ?? ""]?.pingMs ?? null;
 
+  const clearRunResult = useCallback(() => {
+    setFinishSummary(null);
+    setSavedRun(false);
+    runSubmittedRef.current = false;
+  }, []);
+
+  const handleTouchInput = useCallback((input: TouchDriveInput) => {
+    engineRef.current?.setTouchControls(input);
+  }, []);
+
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-sky-400">
+    <main className="fixed inset-0 overflow-hidden bg-sky-400">
       {/* Live 3D Game Engine Canvas */}
       {inGame && (
         <GameCanvas
@@ -347,7 +357,10 @@ export default function HomePage() {
           soloScheme={soloScheme}
           webrtc={webrtcRef.current}
           engineRef={engineRef}
+          sfxMuted={sfxMuted}
+          onExitToLobby={handleBackToLobby}
           onHudUpdate={setHud}
+          onRunReset={clearRunResult}
           onRunFinished={(s) => void handleRunFinished(s)}
         />
       )}
@@ -370,20 +383,11 @@ export default function HomePage() {
           voiceAudioBlocked={voice.audioBlocked}
           onResumeVoiceAudio={voice.resumeAudio}
           onToggleSoloScheme={() => setSoloScheme((s) => (s === "smart" ? "chaos" : "smart"))}
-          onToggleSfx={() => {
-            const next = !sfxMuted;
-            setSfxMuted(next);
-            engineRef.current?.sound.setMuted(next);
-          }}
+          onToggleSfx={() => setSfxMuted((muted) => !muted)}
           onEnableOrToggleMic={() => void voice.toggleMic()}
-          onRestart={() => {
-            setFinishSummary(null);
-            setSavedRun(false);
-            runSubmittedRef.current = false;
-            engineRef.current?.resetFullRun();
-          }}
+          onRestart={() => engineRef.current?.resetFullRun()}
           onExitToLobby={handleBackToLobby}
-          onTouchControls={(patch) => engineRef.current?.setTouchControls(patch)}
+          onTouchControls={handleTouchInput}
         />
       )}
 
@@ -424,12 +428,7 @@ export default function HomePage() {
         <VictoryModal
           summary={finishSummary}
           savedToLeaderboard={savedRun}
-          onPlayAgain={() => {
-            setFinishSummary(null);
-            setSavedRun(false);
-            runSubmittedRef.current = false;
-            engineRef.current?.resetFullRun();
-          }}
+          onPlayAgain={isHost ? () => engineRef.current?.resetFullRun() : undefined}
           onBackToLobby={handleBackToLobby}
         />
       )}

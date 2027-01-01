@@ -13,10 +13,12 @@ import {
   Flame,
   Flag,
   HelpCircle,
-  Wind
+  Gamepad2
 } from "lucide-react";
 import { BEAR_SLOTS, formatRunTime } from "@/lib/types";
-import type { GameHudState, GameMode, SoloControlScheme } from "@/game/types";
+import { TouchDriveControls } from "./TouchDriveControls";
+import styles from "./InGameHUD.module.css";
+import type { GameHudState, GameMode, SoloControlScheme, TouchDriveInput } from "@/game/types";
 
 interface InGameHUDProps {
   hud: GameHudState;
@@ -38,13 +40,14 @@ interface InGameHUDProps {
   onEnableOrToggleMic: () => void;
   onRestart: () => void;
   onExitToLobby: () => void;
-  onTouchControls: (patch: Partial<{ fart: boolean; brake: boolean; lean: number }>) => void;
+  onTouchControls: (input: TouchDriveInput) => void;
 }
 
 export function InGameHUD(props: InGameHUDProps) {
   const [showHelp, setShowHelp] = useState(false);
   const [copied, setCopied] = useState(false);
   const { hud } = props;
+  const crew = hud.seats.filter((seat) => props.mode === "solo" || seat.isHuman);
 
   const copyCode = async () => {
     if (!props.roomCode) return;
@@ -65,18 +68,20 @@ export function InGameHUD(props: InGameHUDProps) {
           : "bg-slate-900/90 border-sky-300 text-white";
 
   return (
-    <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
+    <div className={styles.overlay}>
       {/* TOP BAR */}
-      <div className="flex items-start justify-between gap-2">
+      <div className={styles.toolbar} onClick={(event) => {
+        if (event.detail > 0 && event.target instanceof Element) event.target.closest("button")?.blur();
+      }}>
         {/* Top-Left: Room / Mode Controls */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+        <div className={styles.leftTools}>
           <button
             onClick={props.onExitToLobby}
             className="px-3 py-2 rounded-2xl bg-slate-900/80 hover:bg-slate-900 text-white border border-white/20 backdrop-blur-md text-xs font-bold flex items-center gap-1.5 transition"
             title="Back to Lobby"
           >
             <Home className="w-4 h-4" />
-            <span className="hidden sm:inline">Lobby</span>
+            <span className={styles.toolText}>Lobby</span>
           </button>
 
           {(props.mode === "solo" || props.isHost) && (
@@ -86,7 +91,7 @@ export function InGameHUD(props: InGameHUDProps) {
               title="Restart Run (R)"
             >
               <RotateCcw className="w-4 h-4" />
-              <span className="hidden sm:inline">Reset (R)</span>
+              <span className={styles.toolText}>Reset (R)</span>
             </button>
           )}
 
@@ -96,41 +101,36 @@ export function InGameHUD(props: InGameHUDProps) {
               className="px-3 py-2 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-slate-900 text-xs font-extrabold transition"
               title="Switch Solo Steering Mode"
             >
-              {props.soloScheme === "smart" ? "Mode: Smart WASD" : "Mode: 4-Bear Chaos"}
+              <Gamepad2 size={17} aria-hidden />
+              <span className={styles.toolText}>{props.soloScheme === "smart" ? "Mode: Smart WASD" : "Mode: 4-Bear Chaos"}</span>
             </button>
           ) : (
             props.roomCode && (
               <button
                 onClick={() => void copyCode()}
+                title={copied ? "Invite copied" : `Copy invite for room ${props.roomCode}`}
                 className="px-3 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-900 text-lime-300 border border-lime-400/40 backdrop-blur-md text-xs font-mono font-bold flex items-center gap-1.5"
               >
-                ROOM: {props.roomCode}
+                <span className={styles.toolText}>ROOM: {props.roomCode}</span>
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               </button>
             )
-          )}
-
-          {props.mode === "coop" && (
-            <span
-              className="rounded-2xl border border-white/20 bg-slate-900/85 px-2.5 py-2 text-xs font-mono font-bold text-white"
-              title={props.isHost ? "Slowest connected player's round-trip game latency" : "Round-trip game latency to host"}
-            >
-              Ping {props.pingMs === null ? "—" : `${props.pingMs} ms`}
-            </span>
           )}
 
           <button
             onClick={() => setShowHelp((s) => !s)}
             className="p-2 rounded-2xl bg-slate-900/80 hover:bg-slate-900 text-sky-300 border border-white/20 backdrop-blur-md transition"
             title="Controls"
+            aria-expanded={showHelp}
+            aria-controls="raft-controls-help"
           >
             <HelpCircle className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Top-Center: Iconic Speedrun Timer Pill (Exact match to video!) */}
-        <div className="flex flex-col items-center gap-1.5">
-          <div className="bg-slate-950/85 border-2 border-white/25 backdrop-blur-md rounded-full px-5 py-1.5 flex items-center gap-4 shadow-xl">
+        {/* Timer, progress, and latency */}
+        <div className={styles.timer}>
+          <div className={`${styles.timePill} bg-slate-950/85 border-2 border-white/25 rounded-full shadow-xl`}>
             <span className="font-mono font-extrabold text-xl sm:text-2xl text-white tracking-wider">
               {formatRunTime(hud.elapsedMs)}
             </span>
@@ -146,16 +146,27 @@ export function InGameHUD(props: InGameHUDProps) {
           </div>
 
           {/* Slim Course Progress Bar */}
-          <div className="w-44 sm:w-56 h-2 bg-slate-950/60 rounded-full overflow-hidden border border-white/20">
-            <div
-              className="h-full bg-gradient-to-r from-lime-400 via-yellow-300 to-emerald-400 transition-all duration-150"
-              style={{ width: `${hud.progressPercent}%` }}
-            />
+          <div className={styles.progressRow}>
+            <div className="w-36 sm:w-44 h-2 bg-slate-950/60 rounded-full overflow-hidden border border-white/20">
+              <div
+                className="h-full bg-gradient-to-r from-lime-400 via-yellow-300 to-emerald-400 transition-all duration-150"
+                style={{ width: `${hud.progressPercent}%` }}
+              />
+            </div>
+            {props.mode === "coop" && (
+              <span
+                className="rounded-full bg-slate-900/85 px-2 py-0.5 text-[10px] font-mono font-bold text-white"
+                title={props.isHost ? "Slowest connected player's round-trip game latency" : "Round-trip game latency to host"}
+              >
+                Ping {props.pingMs === null ? "—" : `${props.pingMs} ms`}
+              </span>
+            )}
+
           </div>
         </div>
 
         {/* Top-Right: Voice Chat & Audio Controls */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className={styles.rightTools}>
           {props.mode === "coop" && (
             <button
               onClick={props.onEnableOrToggleMic}
@@ -167,18 +178,13 @@ export function InGameHUD(props: InGameHUDProps) {
                     ? "bg-rose-500 border-rose-200 text-white"
                     : "bg-emerald-500 border-lime-200 text-white"
               }`}
-              title="Toggle Voice Chat Mic (V)"
+              title={!props.micEnabled ? "Join voice chat" : props.micMuted ? "Unmute microphone (V)" : "Mute microphone (V)"}
+              aria-pressed={props.micEnabled && !props.micMuted}
             >
               {!props.micEnabled || props.micMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              <span className="hidden sm:inline">
+              <span className={styles.toolText}>
                 {props.voiceBusy ? "Connecting…" : !props.micEnabled ? "Join Voice" : props.micMuted ? "Muted (V)" : `Live (${props.connectedPeersCount})`}
               </span>
-            </button>
-          )}
-
-          {props.voiceAudioBlocked && (
-            <button onClick={props.onResumeVoiceAudio} className="rounded-2xl bg-slate-900 px-3 py-2 text-xs font-bold text-white">
-              Play voice audio
             </button>
           )}
 
@@ -191,18 +197,28 @@ export function InGameHUD(props: InGameHUDProps) {
           </button>
         </div>
       </div>
-      {props.voiceError && (
-        <p role="status" className="absolute right-4 top-20 max-w-64 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white">
-          {props.voiceError}
-        </p>
+      {(props.voiceError || props.voiceAudioBlocked) && (
+        <div className={styles.voiceNotice}>
+          {props.voiceError && <p role="status">{props.voiceError}</p>}
+          {props.voiceAudioBlocked && (
+            <button onClick={props.onResumeVoiceAudio} className="rounded-2xl bg-slate-900 px-3 py-2 text-xs font-bold text-white">
+              Play voice audio
+            </button>
+          )}
+        </div>
       )}
 
       {/* Collapsible Controls Helper */}
       {showHelp && (
-        <div className="pointer-events-auto self-start mt-2 bg-slate-950/90 text-white border border-white/20 rounded-2xl p-3.5 text-xs max-w-xs backdrop-blur-md shadow-xl">
+        <div id="raft-controls-help" className={`${styles.help} bg-slate-950/95 text-white border border-white/20 rounded-2xl p-3.5 text-xs max-w-xs shadow-xl`}>
           <div className="font-extrabold text-lime-300 mb-1.5 uppercase tracking-wider">Controls</div>
+          <p className={styles.touchHelp}>
+            {props.mode === "solo"
+              ? "Hold an arrow to move. Thrust pushes forward. Use the curved arrows to spin, or Brake to slow down."
+              : "Hold a turn button with one thumb and use Thrust or Brake with the other."}
+          </p>
           {props.mode === "solo" ? (
-            <ul className="space-y-1 text-slate-200">
+            <ul className={`${styles.keyboardHelp} space-y-1 text-slate-200`}>
               <li><b>WASD / Arrows:</b> {props.soloScheme === "smart" ? "Fart-steer in direction" : "Fire individual bears"}</li>
               <li><b>Space:</b> Forward boost</li>
               <li><b>Shift:</b> Water brake (dangles paws)</li>
@@ -210,7 +226,7 @@ export function InGameHUD(props: InGameHUDProps) {
               <li><b>R:</b> Restart course</li>
             </ul>
           ) : (
-            <ul className="space-y-1 text-slate-200">
+            <ul className={`${styles.keyboardHelp} space-y-1 text-slate-200`}>
               <li><b>Space / W / Click:</b> FART THRUST (pushes opposite your bear!)</li>
               <li><b>S / Shift:</b> Water Brake</li>
               <li><b>A / D:</b> Lean / nudge raft spin</li>
@@ -221,10 +237,10 @@ export function InGameHUD(props: InGameHUDProps) {
       )}
 
       {/* CENTER DYNAMIC BANNER */}
-      <div className="flex justify-center items-center my-auto">
+      <div className={styles.banner}>
         {hud.bannerText && (
           <div
-            className={`px-6 py-2.5 rounded-full border-2 font-extrabold text-base sm:text-xl tracking-wide shadow-2xl animate-bounce ${bannerStyles}`}
+            className={`px-6 py-2.5 rounded-full border-2 font-extrabold text-base sm:text-xl tracking-wide shadow-2xl ${bannerStyles}`}
           >
             {hud.bannerText}
           </div>
@@ -232,46 +248,17 @@ export function InGameHUD(props: InGameHUDProps) {
       </div>
 
       {/* BOTTOM BAR: Mobile Touch Buttons + Squad Status Strip */}
-      <div className="flex flex-col items-center gap-3">
-        {/* Touch Controls (visible on touch/small screens) */}
-        <div className="w-full flex justify-between items-end sm:hidden pointer-events-auto px-1">
-          <div className="flex gap-2">
-            <button
-              onPointerDown={() => props.onTouchControls({ lean: 1 })}
-              onPointerUp={() => props.onTouchControls({ lean: 0 })}
-              onPointerLeave={() => props.onTouchControls({ lean: 0 })}
-              className="w-12 h-12 rounded-2xl bg-slate-900/75 border-2 border-white/30 text-white font-extrabold"
-            >
-              ↺
-            </button>
-            <button
-              onPointerDown={() => props.onTouchControls({ brake: true })}
-              onPointerUp={() => props.onTouchControls({ brake: false })}
-              onPointerLeave={() => props.onTouchControls({ brake: false })}
-              className="px-4 h-12 rounded-2xl bg-rose-500/90 border-2 border-white text-white font-extrabold text-xs"
-            >
-              BRAKE
-            </button>
-          </div>
-          <button
-            onPointerDown={() => props.onTouchControls({ fart: true })}
-            onPointerUp={() => props.onTouchControls({ fart: false })}
-            onPointerLeave={() => props.onTouchControls({ fart: false })}
-            className="px-6 h-14 rounded-2xl bg-lime-400 border-[3px] border-slate-900 text-slate-950 font-extrabold text-sm flex items-center gap-1.5 shadow-lg"
-          >
-            <Wind className="w-5 h-5" /> FART!
-          </button>
-        </div>
-
-        {/* Squad Gas & Voice Strip */}
-        <div className={`grid gap-2 w-full max-w-3xl ${props.mode === "coop" ? "grid-cols-3 sm:grid-cols-6" : "grid-cols-4"}`}>
-          {hud.seats.map((seat) => {
+      <div className={styles.footer}>
+        <div className={styles.crew} style={{ "--crew-count": Math.max(crew.length, 1) } as React.CSSProperties}>
+          {crew.map((seat) => {
             const meta = BEAR_SLOTS[seat.seatIndex];
-            const seated = props.mode === "solo" || seat.isHuman;
             return (
               <div
                 key={seat.seatIndex}
-                className={`rounded-2xl px-2.5 py-2 backdrop-blur-md border-2 transition ${
+                data-seat-index={seat.seatIndex}
+                data-firing={seat.farting}
+                data-braking={seat.braking}
+                className={`${styles.crewCard} rounded-2xl px-2.5 py-2 border-2 transition ${
                   seat.farting
                     ? "bg-lime-500/90 border-white scale-105 text-slate-950"
                     : seat.speaking
@@ -283,7 +270,7 @@ export function InGameHUD(props: InGameHUDProps) {
               >
                 <div className="flex items-center gap-1.5 mb-1">
                   <span
-                    className="w-4 h-4 rounded-full border border-white/80 shrink-0"
+                    className={`${styles.seatDot} w-4 h-4 rounded-full border border-white/80 shrink-0`}
                     style={{ backgroundColor: meta.bodyHex }}
                   />
                   <span className="text-[11px] sm:text-xs font-extrabold truncate flex-1">
@@ -297,13 +284,14 @@ export function InGameHUD(props: InGameHUDProps) {
                     className={`h-full transition-all duration-75 ${
                       seat.farting ? "bg-slate-950" : "bg-lime-400"
                     }`}
-                    style={{ width: `${seated ? Math.round(seat.pressure * 100) : 0}%` }}
+                    style={{ width: `${Math.round(seat.pressure * 100)}%` }}
                   />
                 </div>
               </div>
             );
           })}
         </div>
+        <TouchDriveControls mode={props.mode} onInput={props.onTouchControls} />
       </div>
     </div>
   );

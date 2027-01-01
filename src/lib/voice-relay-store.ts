@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
-import { ensureSchema, getRoom, getSql } from "./db";
+import { getRoom, getSql } from "./db";
 
 const MAILBOX = "__raft_room_voice__";
-const MAX_AGE = 5000;
+const MAX_AGE = 12000;
 type Payload = { rtcReady: boolean; muted: boolean; speaking: boolean; sealed?: string };
 type StoredRow = { id: number; playerId: string; payload: Payload; at: number };
 export type RelayPeer = { playerId: string; rtcReady: boolean; muted: boolean; speaking: boolean };
@@ -37,7 +37,7 @@ function format(input: RelayInput,rows:StoredRow[]):RelayResponse {
     if(row.playerId===input.playerId) continue;
     const {rtcReady,muted,speaking,sealed}=row.payload;
     latest.set(row.playerId,{playerId:row.playerId,rtcReady,muted,speaking:!muted&&speaking});
-    if(row.id>input.cursor&&Date.now()-row.at<2500&&sealed){
+    if(row.id>input.cursor&&Date.now()-row.at<8500&&sealed){
       const decoded=open(input.code,sealed);
       if(decoded.length) frames.push({id:row.id,playerId:row.playerId,frames:decoded});
     }
@@ -51,12 +51,11 @@ export async function exchangeVoice(input:RelayInput):Promise<RelayResponse|null
     ...(input.frames.length&&!input.muted?{sealed:seal(code,input.frames)}:{})};
   const sql=getSql();
   if(sql){
-    await ensureSchema();
     // One database round-trip. Uses existing signaling mailbox without schema changes.
     // Media is encrypted before storage; only recent packets are read, never recordings.
     const result=await sql`
       WITH member AS (SELECT player_id FROM room_players WHERE room_code=${code} AND player_id=${playerId} AND last_seen>NOW()-INTERVAL '45 seconds'),
-      purge AS (DELETE FROM webrtc_signals WHERE room_code=${code} AND to_player_id=${MAILBOX} AND signal_type='voice' AND created_at<NOW()-INTERVAL '5 seconds'),
+      purge AS (DELETE FROM webrtc_signals WHERE room_code=${code} AND to_player_id=${MAILBOX} AND signal_type='voice' AND created_at<NOW()-INTERVAL '12 seconds'),
       pushed AS (
         INSERT INTO webrtc_signals(room_code,from_player_id,to_player_id,signal_type,payload)
         SELECT ${code},${playerId},${MAILBOX},'voice',${JSON.stringify(payload)}::jsonb FROM member
@@ -70,8 +69,8 @@ export async function exchangeVoice(input:RelayInput):Promise<RelayResponse|null
           'at',extract(epoch from v.created_at)*1000) ORDER BY v.id)
           FROM (SELECT v.* FROM webrtc_signals v JOIN room_players p ON p.room_code=v.room_code AND p.player_id=v.from_player_id
             WHERE v.room_code=${code} AND v.to_player_id=${MAILBOX} AND v.signal_type='voice'
-              AND v.created_at>NOW()-INTERVAL '5 seconds' AND v.from_player_id<>${playerId}
-              AND p.last_seen>NOW()-INTERVAL '45 seconds' ORDER BY v.id DESC LIMIT 100) v),'[]'::jsonb) AS rows
+              AND v.created_at>NOW()-INTERVAL '12 seconds' AND v.from_player_id<>${playerId}
+              AND p.last_seen>NOW()-INTERVAL '45 seconds' ORDER BY v.id DESC LIMIT 160) v),'[]'::jsonb) AS rows
       WHERE EXISTS (SELECT 1 FROM member)
     `;
     if(!result[0]?.authorized) return null;
@@ -81,11 +80,11 @@ export async function exchangeVoice(input:RelayInput):Promise<RelayResponse|null
   if(!room?.players.some(p=>p.playerId===playerId)) return null;
   const now=Date.now(), rows=(memory.rows.get(code)??[]).filter(r=>now-r.at<MAX_AGE&&room.players.some(p=>p.playerId===r.playerId));
   if(!rows.some(r=>r.playerId===playerId&&now-r.at<170)) rows.push({id:++memory.counter,playerId,payload,at:now});
-  memory.rows.set(code,rows.slice(-100));
+  memory.rows.set(code,rows.slice(-160));
   return format(input, rows);
 }
 export async function clearVoiceMailbox(code:string,playerId:string):Promise<void>{
   const sql=getSql();
-  if(sql){await ensureSchema();await sql`DELETE FROM webrtc_signals WHERE room_code=${code} AND from_player_id=${playerId} AND to_player_id=${MAILBOX} AND signal_type='voice'`;}
+  if(sql){await sql`DELETE FROM webrtc_signals WHERE room_code=${code} AND from_player_id=${playerId} AND to_player_id=${MAILBOX} AND signal_type='voice'`;}
   else memory.rows.set(code,(memory.rows.get(code)??[]).filter(r=>r.playerId!==playerId));
 }

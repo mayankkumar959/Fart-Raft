@@ -36,6 +36,9 @@ export class ReliableVoice {
   private playoutAt=new Map<string,number>();
   private peers:RelayPeer[]=[];
   private lastError:string|null=null;
+  private micNotice:string|null=null;
+  private acquiring=false;
+  private rtcConnecting=false;
   private fails=0;
   private state:ReliableVoiceState={...INITIAL_VOICE,busy:true,muted:false};
   private readonly endpoint:string;
@@ -59,15 +62,28 @@ export class ReliableVoice {
     }
     this.state={joined:this.joined,muted:this.muted,busy:!this.joined&&!this.lastError,
       audioBlocked:this.ctx.state!=="running"||(this.useRtc&&this.room?.canPlaybackAudio===false),
-      speaking,peerCount:this.peers.length,error:this.lastError,
+      speaking,peerCount:this.peers.length,error:this.lastError??this.micNotice,
       transport:this.joined?(this.useRtc?"livekit":"relay"):null};
     this.onState(this.state);
   }
   public async start(){
+    // Listen-only is useful even when permissions are declined, a mic is
+    // disconnected, or a browser has no audio input. Start the room channel now.
+    this.muted=true;
+    void this.exchange();
+    await this.acquireMic();
+  }
+  private async acquireMic(){
+    if(this.acquiring||this.stopped)return;
+    this.acquiring=true;
     try{
       if(!navigator.mediaDevices?.getUserMedia)throw new Error("Microphone access requires HTTPS and a supported browser.");
       const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
       if(this.stopped){stream.getTracks().forEach(t=>t.stop());return;}
+      this.stream?.getTracks().forEach(t=>t.stop());
+      if(this.room){const old=this.room;this.room=null;void old.disconnect().catch(()=>{});}
+      this.rtcTrack?.stop();this.rtcTrack=null;this.rtcReady=false;
+      this.capture?.disconnect();this.source?.disconnect();this.silent?.disconnect();
       this.stream=stream;
       this.source=this.ctx.createMediaStreamSource(stream);
       this.silent=this.ctx.createGain();this.silent.gain.value=0;this.silent.connect(this.ctx.destination);
@@ -78,7 +94,6 @@ export class ReliableVoice {
         worklet.port.onmessage=e=>this.captureFrame(e.data as Int16Array);
         this.capture=worklet;
       }catch{
-        // Older Safari: same codec, using the legacy capture callback.
         if(this.stopped)return;
         const processor=this.ctx.createScriptProcessor(4096,1,1);
         let phase=0,sum=0,n=0,pos=0,frame=new Int16Array(VOICE_SAMPLES);
@@ -94,23 +109,23 @@ export class ReliableVoice {
       }
       this.source.connect(this.capture);this.capture.connect(this.silent);
       for(const track of stream.getAudioTracks())track.onended=()=>{
-        if(!this.stopped){this.muted=true;this.lastError="Microphone disconnected. Leave and rejoin voice to retry.";this.emit();}
+        if(!this.stopped&&this.stream===stream){this.muted=true;this.micNotice="Microphone disconnected. Listening only; press Unmute to retry.";this.rtcReady=false;this.setTransport(false);this.emit();}
       };
-      this.emit();
-      // Reliable HTTPS is immediately available; try the faster SFU in background.
-      void this.exchange();
+      this.muted=false;this.micNotice=null;
+      void this.resumeAudio();this.emit();
       void this.connectRtc();
     }catch(e){
       if(this.stopped)return;
-      this.lastError=e instanceof DOMException&&e.name==="NotAllowedError"?"Allow microphone access to talk with your crew.":e instanceof Error?e.message:"Could not start voice.";
-      this.emit();throw e;
-    }
+      this.muted=true;
+      this.micNotice=e instanceof DOMException&&e.name==="NotAllowedError"?"Listening only. Allow microphone access and press Unmute to talk.":"Listening only. No available microphone; connect one and press Unmute.";
+      this.emit();
+    }finally{this.acquiring=false;}
   }
   private captureFrame(frame:Int16Array){
     if(this.stopped||this.muted||frame.length!==VOICE_SAMPLES)return;
     let sum=0;for(let i=0;i<frame.length;i++){const x=frame[i]/32768;sum+=x*x;}
     this.speaking=Math.sqrt(sum/frame.length)>0.003;
-    if(!this.useRtc&&this.speaking){this.queue.push(base64(encodeVoiceFrame(frame)));if(this.queue.length>4)this.queue.shift();}
+    if(!this.useRtc&&this.speaking){this.queue.push(base64(encodeVoiceFrame(frame)));if(this.queue.length>15)this.queue.shift();}
   }
   private async exchange(){
     if(this.stopped)return;
@@ -119,7 +134,7 @@ export class ReliableVoice {
     const controller=this.controller;
     const timeout=setTimeout(()=>controller.abort(),5500);
     try{
-      const frames=this.muted||this.useRtc?[]:this.queue.splice(0,4);
+      const frames=this.muted||this.useRtc?[]:this.queue.splice(0,15);
       const response=await fetch(this.endpoint,{method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,
         body:JSON.stringify({playerId:this.playerId,cursor:this.cursor,rtcReady:this.rtcReady,muted:this.muted,speaking:this.speaking,frames})});
       const data=await response.json();
@@ -145,7 +160,7 @@ export class ReliableVoice {
       clearTimeout(timeout);
       if(!this.stopped){
         this.emit();
-        this.timer=setTimeout(()=>void this.exchange(),Math.max(35,(this.fails?Math.min(2000,400*this.fails):this.useRtc?800:300)-(performance.now()-start)));
+        this.timer=setTimeout(()=>void this.exchange(),Math.max(35,(this.fails?Math.min(2000,400*this.fails):this.useRtc?800:(!this.peers.length?800:320))-(performance.now()-start)));
       }
     }
   }
@@ -155,7 +170,7 @@ export class ReliableVoice {
     const now=this.ctx.currentTime;
     let at=Math.max(now+.04,this.playoutAt.get(playerId)??0);
     // Never accumulate late audio indefinitely during network spikes.
-    if(at>now+.65)return;
+    if(at>now+3.2)return;
     const buffer=this.ctx.createBuffer(1,samples.length,VOICE_RATE);
     const data=buffer.getChannelData(0);for(let i=0;i<samples.length;i++)data[i]=samples[i]/32768;
     const source=this.ctx.createBufferSource();source.buffer=buffer;
@@ -173,6 +188,8 @@ export class ReliableVoice {
     for(const element of this.remoteTracks.values()){element.muted=!rtc;if(rtc)void element.play().catch(()=>{});}
   }
   private async connectRtc(){
+    if(this.rtcConnecting||this.rtcReady||this.stopped)return;
+    this.rtcConnecting=true;
     let active:Room|null=null;
     try{
       const response=await fetch("/api/rooms/"+encodeURIComponent(this.code)+"/voice",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({playerId:this.playerId}),signal:AbortSignal.timeout(8000)});
@@ -193,7 +210,10 @@ export class ReliableVoice {
       active.on(RoomEvent.Disconnected,disconnected).on(RoomEvent.Reconnecting,disconnected);
       active.on(RoomEvent.Reconnected,()=>{this.rtcReady=Boolean(this.rtcTrack);this.emit();});
       active.on(RoomEvent.ActiveSpeakersChanged,()=>this.emit()).on(RoomEvent.AudioPlaybackStatusChanged,()=>this.emit());
-      await active.connect(url,token,{autoSubscribe:true,maxRetries:0,websocketTimeout:6000,peerConnectionTimeout:7000});
+      const connect=active.connect(url,token,{autoSubscribe:true,maxRetries:0,websocketTimeout:6000,peerConnectionTimeout:7000});
+      let deadline:ReturnType<typeof setTimeout>|undefined;
+      try{await Promise.race([connect,new Promise<never>((_,reject)=>{deadline=setTimeout(()=>reject(new Error("Voice RTC timeout")),12500);})]);}
+      finally{if(deadline)clearTimeout(deadline);}
       if(this.stopped){await active.disconnect();return;}
       const mic=this.stream?.getAudioTracks()[0];if(!mic)throw new Error("Mic unavailable");
       const clone=mic.clone();clone.enabled=!this.muted;
@@ -209,10 +229,13 @@ export class ReliableVoice {
       this.rtcReady=false;this.setTransport(false);
       if(active){void active.disconnect().catch(()=>{});}
       if(!this.stopped)this.emit();
-    }
+    }finally{this.rtcConnecting=false;}
   }
   public async toggleMute(){
     if(this.stopped)return;
+    if(this.muted&&!this.stream?.getAudioTracks().some(track=>track.readyState==="live")){
+      void this.ctx.resume().catch(()=>{});await this.acquireMic();return;
+    }
     this.muted=!this.muted;this.queue=[];this.speaking=false;
     for(const track of this.stream?.getAudioTracks()??[])track.enabled=!this.muted;
     if(this.rtcTrack)void (this.muted?this.rtcTrack.mute():this.rtcTrack.unmute()).catch(()=>{});

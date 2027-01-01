@@ -14,7 +14,7 @@ export function useLiveKitVoice(code:string|null,playerId:string){
   const toggleMic=useCallback(async()=>{
     if(!code||starting.current)return;
     if(session.current){
-      if(!state.joined&&state.error){session.current.dispose();session.current=null;}
+      if(!state.joined&&state.error&&!state.error.startsWith("Listening only")){session.current.dispose();session.current=null;}
       else {await session.current.toggleMute();return;}
     }
     const attempt=generation.current;

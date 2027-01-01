@@ -1,6 +1,6 @@
-# Fart Raft — 2–6 Player Co-op
+# Fart Raft — 3–6 Player Co-op
 
-A 3D cartoon 2–6 player co-op inflatable-raft obstacle course built with **Next.js (App Router)**, **Three.js**, **TypeScript**, **Tailwind CSS**, **LiveKit Voice Chat & P2P Multiplayer**, and **Neon PostgreSQL**, with **Vercel** configuration.
+A 3D cartoon 3–6 player co-op inflatable-raft obstacle course built with **Next.js (App Router)**, **Three.js**, **TypeScript**, **Tailwind CSS**, **LiveKit Voice Chat & P2P Multiplayer**, and **Neon PostgreSQL**, with **Vercel** configuration.
 
 ## Features
 - **Co-op Raft Physics**: 4 chubby 3D bears seated at 90° around an inflatable raft — farting blasts toxic neon-green gas clouds outward and propels the raft in the opposite direction!
@@ -36,7 +36,7 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Sharing a room
 
-On the homepage, choose **Create Co-op Room** and then **Copy Invite**. Friends can open that link to join the same room. The host can launch with 2–6 players. Solo practice keeps its four-seat controls.
+On the homepage, choose **Create Co-op Room** and then **Copy Invite**. Friends can open that link to join the same room. The host can launch with 3–6 players. Solo practice keeps its four-seat controls.
 
 ## Voice chat setup
 

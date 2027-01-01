@@ -203,9 +203,10 @@ export async function getRoom(code: string): Promise<RoomState | null> {
     if (rooms.length === 0) return null;
 
     // Prune players inactive for > 45 seconds
-    await sql`
+    const removed = await sql`
       DELETE FROM room_players
       WHERE room_code = ${cleanCode} AND last_seen < NOW() - INTERVAL '45 seconds'
+      RETURNING player_id
     `;
 
     const playersRows = await sql`
@@ -224,7 +225,11 @@ export async function getRoom(code: string): Promise<RoomState | null> {
       lastSeen: String(r.last_seen)
     }));
 
+    let status=(rooms[0].status as RoomState["status"])??"lobby";
     let hostPlayerId = String(rooms[0].host_player_id);
+    if(status==="playing"&&(removed.length>0||players.length<MIN_COOP_PLAYERS||!players.some(p=>p.playerId===hostPlayerId))){
+      await sql`UPDATE rooms SET status='lobby', updated_at=NOW() WHERE code=${cleanCode} AND status='playing'`; status="lobby";
+    }
     if (players.length > 0 && !players.some((p) => p.playerId === hostPlayerId)) {
       hostPlayerId = players[0].playerId;
       await sql`UPDATE rooms SET host_player_id = ${hostPlayerId}, updated_at = NOW() WHERE code = ${cleanCode}`;
@@ -235,7 +240,7 @@ export async function getRoom(code: string): Promise<RoomState | null> {
     return {
       code: cleanCode,
       hostPlayerId,
-      status: (rooms[0].status as RoomState["status"]) ?? "lobby",
+      status,
       players,
       dbConnected: true, mutators: sanitizeMutators(rooms[0].mutators ?? CLASSIC_MUTATORS), cosmetics: sanitizeCosmetics(rooms[0].cosmetics)
     };
@@ -244,9 +249,10 @@ export async function getRoom(code: string): Promise<RoomState | null> {
   const room = mem.rooms.get(cleanCode);
   if (!room) return null;
   const now = Date.now();
-  const list = (mem.players.get(cleanCode) ?? []).filter(
-    (p) => !p.lastSeen || now - new Date(p.lastSeen).getTime() < 45000
-  );
+  const before=mem.players.get(cleanCode)??[];
+  const list=before.filter(p=>!p.lastSeen||now-new Date(p.lastSeen).getTime()<45000);
+  if(room.status==="playing"&&(list.length!==before.length||list.length<MIN_COOP_PLAYERS))room.status="lobby";
+  if(list.length&&!list.some(p=>p.playerId===room.hostPlayerId)){room.hostPlayerId=list[0].playerId;for(const p of list)p.isHost=p.playerId===room.hostPlayerId;room.status="lobby";}
   mem.players.set(cleanCode, list);
   return {
     code: cleanCode,
@@ -268,7 +274,9 @@ export async function joinRoom(
   const existing = await getRoom(cleanCode);
   if (!existing) return { room: null, error: "Room not found" };
 
-  const requestedSeat = isRaftSeat(preferredSeat) ? preferredSeat : null;
+  const current=existing.players.find(p=>p.playerId===playerId);
+  if(existing.status==="playing"&&!current)return {room:null,error:"This raft is racing. Join when the crew returns to the lobby."};
+  const requestedSeat = existing.status==="playing" ? current?.seatIndex??null : isRaftSeat(preferredSeat) ? preferredSeat : null;
   const full = { room: null, error: `Room is full (${MAX_COOP_PLAYERS}/${MAX_COOP_PLAYERS} players)` };
   const sql = getSql();
   if (sql) {
@@ -291,6 +299,7 @@ export async function joinRoom(
               AND occupant.player_id <> ${playerId}
           )
           ORDER BY CASE
+            WHEN room.status='playing' AND seat=current_player.seat_index THEN -1
             WHEN seat = ${requestedSeat}::integer THEN 0
             WHEN seat = current_player.seat_index THEN 1
             ELSE 2
@@ -298,6 +307,7 @@ export async function joinRoom(
           LIMIT 1
         ) AS chosen
         WHERE room.code = ${cleanCode}
+          AND (room.status<>'playing' OR current_player.player_id IS NOT NULL)
           AND (current_player.player_id IS NOT NULL OR (
             SELECT count(*) FROM room_players WHERE room_code = room.code
           ) < ${MAX_COOP_PLAYERS})
@@ -306,7 +316,7 @@ export async function joinRoom(
         RETURNING player_id
       `
     ]);
-    if (rows.length === 0) return full;
+    if (rows.length === 0) {const latest=await getRoom(cleanCode);return latest?.status==="playing"?{room:null,error:"This raft is racing. Join when the crew returns to the lobby."}:full;}
     return { room: await getRoom(cleanCode) };
   }
 
@@ -357,13 +367,14 @@ export async function updateRoomAction(
         SET is_ready = NOT is_ready, last_seen = NOW()
         WHERE room_code = ${cleanCode} AND player_id = ${playerId}
       `;
-    } else if (action === "change_seat" && isRaftSeat(seatIndex)) {
+    } else if (action === "change_seat" && room.status==="lobby" && isRaftSeat(seatIndex)) {
       await sql.transaction([
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text, 0))`,
         sql`
           UPDATE room_players
           SET seat_index = ${seatIndex}, last_seen = NOW()
           WHERE room_code = ${cleanCode} AND player_id = ${playerId}
+            AND EXISTS (SELECT 1 FROM rooms WHERE code=${cleanCode} AND status='lobby')
             AND NOT EXISTS (
               SELECT 1 FROM room_players AS occupant
               WHERE occupant.room_code = ${cleanCode} AND occupant.seat_index = ${seatIndex}
@@ -372,16 +383,18 @@ export async function updateRoomAction(
         `
       ]);
     } else if (action === "start_game" && room.hostPlayerId === playerId) {
-      await sql`
+      await sql.transaction([sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text,0))`,sql`
         UPDATE rooms SET status = 'playing', updated_at = NOW()
-        WHERE code = ${cleanCode} AND host_player_id = ${playerId}
+        WHERE code = ${cleanCode} AND host_player_id = ${playerId} AND status='lobby'
           AND (SELECT count(*) FROM room_players WHERE room_code = ${cleanCode}) >= ${MIN_COOP_PLAYERS}
-      `;
+      `]);
     } else if (action === "return_lobby" && room.hostPlayerId === playerId) {
       await sql`UPDATE rooms SET status = 'lobby', updated_at = NOW() WHERE code = ${cleanCode}`;
     } else if (action === "leave") {
-      await sql`DELETE FROM webrtc_signals WHERE room_code = ${cleanCode} AND from_player_id = ${playerId} AND signal_type = 'voice'`;
-      await sql`DELETE FROM room_players WHERE room_code = ${cleanCode} AND player_id = ${playerId}`;
+      await sql.transaction([sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text,0))`,
+        sql`UPDATE rooms SET status='lobby',updated_at=NOW() WHERE code=${cleanCode} AND status='playing' AND EXISTS(SELECT 1 FROM room_players WHERE room_code=${cleanCode} AND player_id=${playerId})`,
+        sql`DELETE FROM webrtc_signals WHERE room_code = ${cleanCode} AND from_player_id = ${playerId} AND signal_type = 'voice'`,
+        sql`DELETE FROM room_players WHERE room_code = ${cleanCode} AND player_id = ${playerId}`]);
     }
     return await getRoom(cleanCode);
   }
@@ -390,7 +403,7 @@ export async function updateRoomAction(
   const me = list.find((p) => p.playerId === playerId);
   if (me) me.lastSeen = new Date().toISOString();
   if (action === "toggle_ready" && me) me.isReady = !me.isReady;
-  if (action === "change_seat" && me && isRaftSeat(seatIndex)) {
+  if (action === "change_seat" && me && room.status==="lobby" && isRaftSeat(seatIndex)) {
     if (!list.some((p) => p.seatIndex === seatIndex && p.playerId !== playerId)) {
       me.seatIndex = seatIndex;
       list.sort((a, b) => a.seatIndex - b.seatIndex);
@@ -405,6 +418,7 @@ export async function updateRoomAction(
     if (r) r.status = "lobby";
   }
   if (action === "leave") {
+    const r=mem.rooms.get(cleanCode);if(me&&r?.status==="playing")r.status="lobby";
     mem.players.set(cleanCode, list.filter((p) => p.playerId !== playerId));
   }
   return await getRoom(cleanCode);

@@ -27,6 +27,8 @@ export interface SeatDisplayState {
   braking: boolean;
   speaking: boolean;
   pressure: number; // 0..1 gas meter
+  directionArrow?: string;
+  directionLabel?: string;
 }
 
 export interface GameHudState {

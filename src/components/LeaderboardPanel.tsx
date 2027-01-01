@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from "react";
 import { Trophy, Database, RefreshCw, Flame, Users, User } from "lucide-react";
 import type { CourseId } from "@/lib/courseIds";
+import { fixedCoopRulesKey, mutatorsForRulesKey } from "@/game/features/catalog";
 import { courseDetails } from "@/game/levels/catalog";
 import { formatRunTime, type LeaderboardEntry } from "@/lib/types";
 
@@ -10,20 +11,23 @@ interface LeaderboardPanelProps {
   refreshTrigger?: number;
   courseId?: CourseId;
   ruleKey?: string;
+  chooseCrew?: boolean;
 }
 
-export function LeaderboardPanel({ refreshTrigger = 0, courseId = "original", ruleKey = "classic" }: LeaderboardPanelProps) {
+export function LeaderboardPanel({ refreshTrigger = 0, courseId = "original", ruleKey = "classic", chooseCrew=false }: LeaderboardPanelProps) {
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [dbConnected, setDbConnected] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
 
   const [sort, setSort] = useState<"time" | "pops">("time");
+  const [crewCount,setCrewCount]=useState(0);
+  const effectiveRule=chooseCrew&&crewCount>=3?fixedCoopRulesKey(mutatorsForRulesKey(ruleKey),crewCount):ruleKey;
   const requestId = useRef(0);
   const load = async () => {
     const current = ++requestId.current;
     setLoading(true);
     try {
-      const res = await fetch(`/api/leaderboard?level=${courseId}&sort=${sort}&rules=${ruleKey}`, { cache: "no-store" });
+      const res = await fetch(`/api/leaderboard?level=${courseId}&sort=${sort}&rules=${effectiveRule}`, { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         if (current !== requestId.current) return;
@@ -41,7 +45,7 @@ export function LeaderboardPanel({ refreshTrigger = 0, courseId = "original", ru
     setEntries([]);
     void load();
     return () => { requestId.current++; };
-  }, [refreshTrigger, courseId, sort, ruleKey]);
+  }, [refreshTrigger, courseId, sort, effectiveRule]);
 
   return (
     <div className="bg-slate-900/90 backdrop-blur-md border-2 border-slate-700/80 rounded-3xl p-4 text-white cartoon-card flex flex-col max-h-[520px]">
@@ -68,7 +72,8 @@ export function LeaderboardPanel({ refreshTrigger = 0, courseId = "original", ru
       </div>
 
       <div className="mb-3">
-        <p className="mb-2 text-sm font-semibold text-sky-200">{courseDetails(courseId).name} · {ruleKey === "classic" ? "Classic rules" : "Selected chaos rules"}</p>
+        <p className="mb-2 text-sm font-semibold text-sky-200">{courseDetails(courseId).name} · {effectiveRule.startsWith("c2-") ? effectiveRule.split("-")[1]+"-player fixed crew" : ruleKey === "classic" ? "Classic rules" : "Selected chaos rules"}</p>
+        {chooseCrew && <label className="block text-xs text-slate-200 mb-2">Leaderboard <select value={crewCount} onChange={e=>setCrewCount(Number(e.target.value))} className="ml-2 rounded-lg bg-slate-800 px-2 py-1">{[0,3,4,5,6].map(n=><option key={n} value={n}>{n===0?"Solo / legacy":n+"-player fixed crew"}</option>)}</select></label>}
         <div className="flex gap-2">
           {(["time", "pops"] as const).map(value => <button key={value} type="button" aria-pressed={sort === value}
             onClick={() => setSort(value)} className={`rounded-xl px-3 py-2 text-xs font-bold ${sort === value ? "bg-lime-300 text-slate-950" : "bg-slate-800 text-white"}`}>

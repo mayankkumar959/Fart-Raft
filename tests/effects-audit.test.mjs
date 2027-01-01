@@ -203,7 +203,7 @@ test('ghost recording retains start and finish of a race much longer than 75 sec
 });
 test('sync combo uses two separate occupied players, applies once, and manual boost remains independent',()=>{
  const {h,layout}=makeHost('original',{...CLASSIC_MUTATORS,syncCombo:true});
- h.mode='coop';h.roomPlayers=[{playerId:'a',seatIndex:0,isHost:true},{playerId:'b',seatIndex:1,isHost:false}];
+ h.mode='coop';h.coopHeading=0;h.roomPlayers=[{playerId:'a',seatIndex:0,isHost:true},{playerId:'b',seatIndex:1,isHost:false}];
  h.raftRig={bears:[{outwardLocal:{x:-1,y:0}},{outwardLocal:{x:0,y:1}},{outwardLocal:{x:1,y:0}},{outwardLocal:{x:0,y:-1}}]};
  h.particles.spawnSyncShockwave=()=>{};h.computeLocalAndSeatInputs=()=>({farting:[true,true,false,false],braking:[false,false,false,false],leans:[0,0,0,0],boosts:[false,false,false,false]});
  const p=layout.samples[layout.startLineIndex];h.rx=p.x;h.rz=p.z;h.nearestSampleIdx=p.index;
@@ -219,4 +219,45 @@ test('spicy pickup changes thrust pressure, turbo does not replace manual boost'
  const p=layout.samples[layout.startLineIndex];h.rx=p.x;h.rz=p.z;h.nearestSampleIdx=p.index;
  GameEngine.prototype.stepHostSimulation.call(h,.05);assert(Math.abs(h.seatPressure[0]-(1-.05*.16))<1e-6);
  assert(h.vz<0);assert(h.spicyTimer<3.6);
+});
+
+test('fixed crew 3–6: each occupied seat has equal thrust, all vectors cancel, no one can rotate raft',async()=>{
+ const {balancedCrewDirections}=await import('../src/game/fixedCoop.ts');
+ for(const n of [3,4,5,6]){
+  const seatIds=[0,2,4,1,3,5].slice(0,n),dirs=balancedCrewDirections(seatIds);
+  const radius=1;let sumX=0,sumZ=0;
+  for(const d of dirs){assert(Math.abs(Math.hypot(d.outwardX,d.outwardZ)-radius)<1e-10);sumX+=d.outwardX;sumZ+=d.outwardZ;}
+  assert(Math.hypot(sumX,sumZ)<1e-10);
+  const gaps=dirs.map((d,i)=>((dirs[(i+1)%n].angle-d.angle+Math.PI*2)%(Math.PI*2)));
+  assert(gaps.every(g=>Math.abs(g-2*Math.PI/n)<1e-10&&g<Math.PI));
+  function simulation(firing){
+   const {h,layout}=makeHost('original',CLASSIC_MUTATORS);
+   const six=val=>Array.from({length:6},()=>val);
+   h.mode='coop';h.coopHeading=.37;h.raftAngle=.37;h.angularVel=8;h.seatCount=6;h.roomPlayers=dirs.map(d=>({seatIndex:d.seatIndex,playerId:"p"+d.seatIndex}));
+   h.raftRig={bears:Array.from({length:6},(_,i)=>{const d=dirs.find(x=>x.seatIndex===i);return {outwardLocal:{x:d?.outwardX??0,y:d?.outwardZ??0}};})};
+   h.prevSeatFarting=six(false);h.seatFarting=six(false);h.seatBraking=six(false);h.seatPressure=six(1);h.seatFartCooldown=six(0);h.seatFartStartAt=six(-10);h.seatLastFartAt=six(-10);h.seatFartSeconds=six(0);h.seatBrakeSeconds=six(0);h.seatSyncTriggers=six(0);
+   h.computeLocalAndSeatInputs=()=>({farting:Array.from({length:6},(_,i)=>firing.includes(i)),braking:six(false),leans:six(1),boosts:six(false)});
+   h.upgradeRuntime={stepPhysics:state=>{state.angularVel=12;return {bounced:false,poppedReason:null}}};
+   const p=layout.samples[layout.startLineIndex];h.rx=p.x;h.rz=p.z;h.nearestSampleIdx=p.index;
+   GameEngine.prototype.stepHostSimulation.call(h,.02);
+   assert.equal(h.raftAngle,.37);assert.equal(h.angularVel,0);
+   return h;
+  }
+  const lengths=dirs.map(d=>{const state=simulation([d.seatIndex]);const c=Math.cos(.37),ss=Math.sin(.37);const fx=-(d.outwardX*c+d.outwardZ*ss),fz=-(-d.outwardX*ss+d.outwardZ*c);assert(state.vx*fx+state.vz*fz>0);assert(Math.abs(state.vx*fz-state.vz*fx)<1e-8);return Math.hypot(state.vx,state.vz);});
+  assert(Math.max(...lengths)-Math.min(...lengths)<1e-8);
+  const all=simulation(seatIds);assert(Math.hypot(all.vx,all.vz)<1e-8);
+ }
+});
+test('actual Three raft positions are evenly spaced for sparse selected bear IDs',async()=>{
+ const {buildRaftRig}=await import('../src/game/RaftBuilder.ts');
+ const {balancedCrewDirections}=await import('../src/game/fixedCoop.ts');
+ const ctx=new Proxy({}, {get:(o,k)=>k==='measureText'?()=>({width:40}):o[k]??(()=>{}),set:(o,k,v)=>{o[k]=v;return true}});
+ const old=globalThis.document;globalThis.document={createElement:()=>({width:0,height:0,getContext:()=>ctx})};
+ try{
+  for(const ids of [[0,2,4],[1,2,4,5],[0,1,2,4,5],[0,1,2,3,4,5]]){
+   const raft=buildRaftRig(6,undefined,ids),expected=balancedCrewDirections(ids);
+   assert.equal(raft.bears.filter(b=>b.group.visible).length,ids.length);
+   for(const d of expected){const b=raft.bears[d.seatIndex];assert(Math.abs(b.group.position.x-d.outwardX*1.62)<1e-8);assert(Math.abs(b.group.position.z-d.outwardZ*1.62)<1e-8);}
+  }
+ }finally{globalThis.document=old;}
 });

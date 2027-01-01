@@ -25,9 +25,9 @@ test('solo left plus forward and brake, gyro overrides horizontal', () => {
   assert.equal(composeTouchInput('solo', new Set(['left']), 0).horizontal, 0);
   assert.equal(composeTouchInput('solo', new Set(['forward']), 1).horizontal, 1);
 });
-test('co-op turn and thrust/brake remain independent and discrete', () => {
-  assert.deepEqual(composeTouchInput('coop', new Set(['turnLeft','thrust']), null), {horizontal:0,vertical:0,turn:1,thrust:true,boost:false,brake:false});
-  assert.deepEqual(composeTouchInput('coop', new Set(['brake']), 1), {horizontal:0,vertical:0,turn:-1,thrust:false,boost:false,brake:true});
+test('co-op accepts only FART, ignores all turn, brake, boost and gyro inputs', () => {
+  assert.deepEqual(composeTouchInput('coop', new Set(['turnLeft','thrust']), null), {horizontal:0,vertical:0,turn:0,thrust:true,boost:false,brake:false});
+  assert.deepEqual(composeTouchInput('coop', new Set(['brake']), 1), {horizontal:0,vertical:0,turn:0,thrust:false,boost:false,brake:false});
   assert.equal(composeTouchInput('coop', new Set(['turnLeft','turnRight']), null).turn,0);
 });
 test('all six audio variants, six seat pitches, start/held at common sample rates have safe PCM and a tapered tail', () => {
@@ -66,21 +66,21 @@ test('brake prevents boost activation and charge remains bounded', () => {
   for(let i=0;i<300;i++) state=stepBoost(state,true,false,0.05);
   assert.equal(state.charge,1);
   assert(!state.active);
-  const touch=composeTouchInput('coop',new Set(['turnRight','boost']),null);
+  const touch=composeTouchInput('solo',new Set(['turnRight','boost']),null);
   assert(touch.boost && touch.turn===-1 && !touch.thrust);
 });
 
-test('only up/down arrows are needed: solo reverse and chord brake, co-op thrust and brake', () => {
+test('solo arrows remain; co-op has a single thrust action', () => {
   const forward = composeTouchInput("solo", new Set(["forward"]), null);
   assert.equal(forward.vertical,1); assert(!forward.thrust && !forward.brake);
   const reverse = composeTouchInput("solo", new Set(["backward"]), null);
   assert.equal(reverse.vertical,-1); assert(!reverse.brake);
   const both = composeTouchInput("solo", new Set(["forward","backward"]), null);
   assert.equal(both.vertical,0); assert(both.brake);
-  assert(composeTouchInput("coop",new Set(["forward"]),null).thrust);
-  assert(composeTouchInput("coop",new Set(["backward"]),null).brake);
-  const drive = composeTouchInput("coop",new Set(["forward","boost","turnLeft"]),null);
-  assert(drive.thrust && drive.boost && drive.turn===1);
+  assert(!composeTouchInput("coop",new Set(["forward"]),null).thrust);
+  assert(!composeTouchInput("coop",new Set(["backward"]),null).brake);
+  const drive = composeTouchInput("coop",new Set(["thrust","forward","boost","turnLeft"]),null);
+  assert(drive.thrust && !drive.boost && drive.turn===0);
 });
 
 test('real sample selection varies by boat speed and boost with stepped loudness', async () => {

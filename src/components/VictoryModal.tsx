@@ -1,6 +1,6 @@
 "use client";
 
-import { rulesKey } from "@/game/features/catalog";
+import { rulesKey, fixedCoopRulesKey } from "@/game/features/catalog";
 import { useState } from "react";
 import { Trophy, RotateCcw, Home, Flame, CheckCircle2, Star, Share2, Check, Award } from "lucide-react";
 import { formatRunTime } from "@/lib/types";
@@ -111,7 +111,7 @@ export function VictoryModal({
   const handleShareChallenge = async () => {
     downloadChallengeCard(summary);
     setDownloaded(true);
-    const shareText = `We cleared ${summary.courseName} in ${formatRunTime(summary.timeMs)} (${summary.popsCount} pops, ${summary.medal.stars}/3 stars) on Fart Raft! Beat our score: ${window.location.origin}/?level=${summary.levelId}&rules=${rulesKey(summary.mutators)}`;
+    const shareText = `We cleared ${summary.courseName} in ${formatRunTime(summary.timeMs)} (${summary.popsCount} pops, ${summary.medal.stars}/3 stars) on Fart Raft! Beat our score: ${window.location.origin}/?level=${summary.levelId}&rules=${summary.mode==="coop"?fixedCoopRulesKey(summary.mutators,summary.playerCount):rulesKey(summary.mutators)}`;
     try {
       await navigator.clipboard.writeText(shareText);
       setShared(true);

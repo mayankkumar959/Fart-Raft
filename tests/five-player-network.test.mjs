@@ -76,7 +76,7 @@ for(const n of [2,3,4,5,6])test(`${n} players: isolated guests use relay, all se
  const original=engine.remoteInputs.get(0);
  GameEngine.prototype.handleIncomingPacket.call(engine,'p1',{type:'input',playerId:'p1',seatIndex:0,farting:true,braking:false,lean:0});
  assert.equal(engine.remoteInputs.get(0),original);
- if(n>=5)assert(computed.boosts[4]);
+ assert(computed.boosts.every(b=>!b)); assert(computed.braking.every(b=>!b));assert(computed.leans.every(b=>b===0));
  host.broadcast({type:'snapshot',x:1,z:2,seatFarting:Array.from({length:6},(_,i)=>i<n)});
  await flush();
  assert.equal(guestSnapshots.length,n-1);

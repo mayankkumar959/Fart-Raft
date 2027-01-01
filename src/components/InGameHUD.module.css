@@ -308,3 +308,18 @@
 
 .callouts { pointer-events:auto; position:absolute; right: max(0.75rem, env(safe-area-inset-right)); top: 50%; transform: translateY(-50%); display:flex; gap:4px; flex-direction:column; }
 @media (pointer: coarse) { .callouts { left: max(0.6rem, env(safe-area-inset-left)); right:auto; top: 46%; } }
+
+/* One co-op control, visibly separate from the crew cards, on desktop and touch. */
+.coopFartDock { pointer-events:auto; position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; color:white; z-index:3; touch-action:none; user-select:none; }
+.coopFartDock button { display:flex; align-items:center; justify-content:center; gap:8px; width: clamp(9rem,28vw,14rem); height:clamp(3.2rem,8vh,4.5rem); color:#172004; font-size:clamp(1rem,3vw,1.5rem); font-weight:900; letter-spacing:.09em; border:3px solid #fff; border-radius:999px; background:linear-gradient(135deg,#f5ff5c,#9bea20); box-shadow:0 4px 0 #234b08,0 8px 20px #082c4160; touch-action:none; }
+.coopFartDock button[data-held="true"] { transform:translateY(4px); background:#facc15; box-shadow:0 1px 0 #234b08; }
+.coopFartDock button:disabled { opacity:.5; }
+.coopDirection { font-size:10px; font-weight:800; background:#07182dcc; border-radius:999px; padding:3px 8px; white-space:nowrap; }
+.coopFartDock small { font-size:10px; text-shadow:0 1px 3px #000; }
+@media (pointer:coarse) and (orientation:landscape) { .coopFartDock { margin-left:auto; margin-right:max(1rem,env(safe-area-inset-right)); } }
+
+@media (max-width:560px) and (orientation:portrait) { .footer[data-coop="true"] .crew {grid-template-columns:repeat(3,minmax(0,1fr));} }
+@media (pointer:coarse) and (orientation:landscape) { .footer[data-coop="true"] { flex-direction: row; justify-content:space-between; }
+ .footer[data-coop="true"] .crew {position:relative;bottom:auto;width:min(60%,34rem);grid-template-columns:repeat(3,minmax(0,1fr));}
+ .footer[data-coop="true"] .coopFartDock{margin-left:auto;}
+}

@@ -29,7 +29,7 @@ const MUTATOR_TOGGLES: Array<{ key: keyof MutatorConfig; label: string; desc: st
   { key: "rivalRaft", label: "Rival Raft", desc: "Bump a racing bot raft" },
   { key: "reverseCourse", label: "Reverse", desc: "Finish back to Start!" },
   { key: "ironman", label: "Ironman", desc: "One pop sends raft back to start" },
-  { key: "noBrake", label: "No Brakes", desc: "Brake button disabled" }
+  { key: "noBrake", label: "No Brakes (Solo)", desc: "Solo only; co-op already has just FART" }
 ];
 
 export function CourseAndStylePicker({

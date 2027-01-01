@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { BEAR_SLOTS } from "@/lib/types";
+import { balancedCrewDirections } from "./fixedCoop";
 import { DEFAULT_COSMETICS, type CosmeticsConfig } from "./features/catalog";
 import { buildProceduralBearHat, buildRaftSkinFigurehead, getRaftSkin } from "./features/cosmetics";
 
@@ -302,7 +303,9 @@ function buildCartoonBear(seatIndex: number, seatCount: number, cosmetics: Cosme
   };
 }
 
-export function buildRaftRig(seatCount: number, cosmetics: CosmeticsConfig = DEFAULT_COSMETICS): RaftRig {
+export function buildRaftRig(seatCount: number, cosmetics: CosmeticsConfig = DEFAULT_COSMETICS, occupiedSeats?: readonly number[]): RaftRig {
+  const arrangement = occupiedSeats ? balancedCrewDirections(occupiedSeats) : null;
+  const physicalCount = arrangement?.length || seatCount;
   const root = new THREE.Group();
   const ringMesh = new THREE.Group();
   root.add(ringMesh);
@@ -345,8 +348,8 @@ export function buildRaftRig(seatCount: number, cosmetics: CosmeticsConfig = DEF
     roughness: 0.45,
     metalness: 0.06
   });
-  for (let i = 0; i < seatCount; i++) {
-    const a = Math.PI / 2 + ((i + 0.5) * 2 * Math.PI) / seatCount;
+  for (let i = 0; i < physicalCount; i++) {
+    const a = Math.PI / 2 + ((i + 0.5) * 2 * Math.PI) / physicalCount;
     const strap = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.13, 10, 18), strapMat);
     strap.position.set(Math.cos(a) * 1.52, 0.35, Math.sin(a) * 1.52);
     strap.rotation.y = -a + Math.PI / 2;
@@ -362,6 +365,16 @@ export function buildRaftRig(seatCount: number, cosmetics: CosmeticsConfig = DEF
 
   const bears = Array.from({ length: seatCount }, (_, seat) => buildCartoonBear(seat, seatCount, cosmetics));
   for (const b of bears) {
+    if(arrangement){
+      const slot=arrangement.find(x=>x.seatIndex===b.seatIndex);
+      b.group.visible=Boolean(slot);
+      if(slot){
+        b.outwardLocal.set(slot.outwardX,slot.outwardZ);
+        b.group.position.set(slot.outwardX*1.62,.55,slot.outwardZ*1.62);
+        b.group.rotation.y=Math.atan2(-slot.outwardX,-slot.outwardZ);
+        b.group.scale.setScalar(physicalCount>4?.85:1);
+      }
+    }
     ringMesh.add(b.group);
   }
 

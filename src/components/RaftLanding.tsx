@@ -61,7 +61,7 @@ export function RaftLanding(props: RaftLandingProps) {
 
         {showLeaderboard && (
           <section id="raft-landing-scores" className={styles.scores} aria-label="Speedrun leaderboard">
-            <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={props.selectedCourseId} ruleKey={rulesKey(props.mutators)} />
+            <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={props.selectedCourseId} ruleKey={rulesKey(props.mutators)} chooseCrew />
           </section>
         )}
 
@@ -143,7 +143,7 @@ export function RaftLanding(props: RaftLandingProps) {
               <div className={styles.quickActions}>
                 <details>
                   <summary>How to play <ChevronDown size={15} aria-hidden="true" /></summary>
-                  <p>On a phone, steer with left/right arrows or Gyro, use up/down on the right and Boost above the crew. On a keyboard, press Space to thrust, A/D to turn, S to brake and B for boost. Use voice chat in co-op.</p>
+                  <p>Co-op: hold the FART button or Space to push opposite your fixed bear. Combine pushes with 3–6 friends; nobody can steer the entire raft alone. Solo practice keeps arrows, gyro and rechargeable boost.</p>
                 </details>
               </div>
             </div>

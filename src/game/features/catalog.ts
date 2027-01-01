@@ -67,7 +67,7 @@ export interface CalloutOption {
 }
 
 export const CALLOUT_OPTIONS: readonly CalloutOption[] = [
-  { id: "brake", label: "BRAKE!", bubbleText: "BRAKE!!", bgHex: "#e11d48", keyHint: "1" },
+  { id: "brake", label: "STOP!", bubbleText: "STOP PUSHING!", bgHex: "#e11d48", keyHint: "1" },
   { id: "left", label: "LEFT!", bubbleText: "<- LEFT!", bgHex: "#0284c7", keyHint: "2" },
   { id: "right", label: "RIGHT!", bubbleText: "RIGHT! ->", bgHex: "#7c3aed", keyHint: "3" },
   { id: "sorry", label: "SORRY!", bubbleText: "MY BAD!", bgHex: "#d97706", keyHint: "4" }
@@ -294,8 +294,14 @@ export function rulesKey(raw: unknown): string {
   const mask = bits.reduce((n, v, i) => n + (v ? 2 ** i : 0), 0);
   return mask === 0 ? "classic" : "v1-" + mask.toString(16);
 }
+// Fixed-seat co-op times are not comparable with old rotating-raft scores, or
+// a different crew size. Keep every existing leaderboard row intact.
+export function fixedCoopRulesKey(raw:unknown,count:number):string{
+  const n=Number.isFinite(count)?Math.max(3,Math.min(6,Math.trunc(count))):3;
+  return "c2-"+n+"-"+rulesKey({...sanitizeMutators(raw??CLASSIC_MUTATORS),noBrake:false});
+}
 export function validRulesKey(key: string): boolean {
-  return key === "classic" || /^v1-(?:[1-9a-f][0-9a-f]?)$/.test(key);
+  return /^(?:c2-[3-6]-)?(?:classic|v1-[1-9a-f][0-9a-f]?)$/.test(key);
 }
 export function sanitizeCosmetics(raw: unknown): CosmeticsConfig {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -307,8 +313,10 @@ export function sanitizeCosmetics(raw: unknown): CosmeticsConfig {
 }
 
 export function mutatorsForRulesKey(key: string): MutatorConfig {
-  if (!validRulesKey(key) || key === "classic") return {...CLASSIC_MUTATORS};
-  const mask = Number.parseInt(key.slice(3), 16);
+  if (!validRulesKey(key)) return {...CLASSIC_MUTATORS};
+  const raw=key.replace(/^c2-[3-6]-/,"");
+  if(raw==="classic")return {...CLASSIC_MUTATORS};
+  const mask = Number.parseInt(raw.slice(3), 16);
   return {slipperyIce: !!(mask&1), ironman: !!(mask&2), noBrake: !!(mask&4), reverseCourse: !!(mask&8),
     rivalRaft: !!(mask&16), spicyPickups: !!(mask&32), courseUpgrades: !(mask&64), syncCombo: !!(mask&128)};
 }

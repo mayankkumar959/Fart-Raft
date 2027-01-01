@@ -171,13 +171,13 @@ export function InGameHUD(props: InGameHUDProps) {
             {hud.spicyTimer > 0 && <span className="rounded-full bg-orange-500 text-white px-2 py-1">SPICY {hud.spicyTimer.toFixed(1)}s</span>}
             {hud.syncComboCount > 0 && <span className="rounded-full bg-amber-300 text-slate-950 px-2 py-1">SYNC ×{hud.syncComboCount}</span>}
           </div>}
-          <div className={styles.boostMeter} data-boosting={hud.boosting}
+          {props.mode==="solo" && <div className={styles.boostMeter} data-boosting={hud.boosting}
             role="meter" aria-label="Boost charge" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(100 * hud.boostCharge)}>
             <Zap size={13} aria-hidden /> <span>BOOST</span>
             <div className={styles.boostTrack}><div style={{ width: `${Math.round(100 * hud.boostCharge)}%` }} /></div>
             <span>{Math.round(100 * hud.boostCharge)}%</span>
             <span className={styles.boostKey}>B</span>
-          </div>
+          </div>}
         </div>
 
         {/* Top-Right: Voice Chat & Audio Controls */}
@@ -229,7 +229,7 @@ export function InGameHUD(props: InGameHUDProps) {
           <p className={styles.touchHelp}>
             {props.mode === "solo"
               ? "Left: steer or spin. Right: ↑ forward, ↓ backward. Hold both arrows to brake. Boost is above the crew. Choose Gyro to tilt-steer."
-              : "Left: steer with arrows or Gyro. Right: ↑ thrust, ↓ brake. Boost is above the crew."}
+              : "Hold FART to push in your assigned direction. Release to stop pushing. Combine directions with your crew."}
           </p>
           {props.mode === "solo" ? (
             <ul className={`${styles.keyboardHelp} space-y-1 text-slate-200`}>
@@ -242,15 +242,13 @@ export function InGameHUD(props: InGameHUDProps) {
             </ul>
           ) : (
             <ul className={`${styles.keyboardHelp} space-y-1 text-slate-200`}>
-              <li><b>Space / W / Click:</b> FART THRUST (pushes opposite your bear!)</li>
-              <li><b>S / Shift:</b> Water Brake</li>
-              <li><b>A / D:</b> Lean / nudge raft spin</li>
-              <li><b>B:</b> Rechargeable boost</li>
+              <li><b>Space or FART button:</b> push opposite your fixed bear position.</li>
+              <li>Coordinate with your crew: pressing together combines thrust; everyone pressing cancels out.</li>
               <li><b>V:</b> Mute / Unmute Voice Chat</li>
             </ul>
           )}
           {props.mode === "coop" && <p className="mt-2 text-sky-200">1–4: quick callouts to your crew.</p>}
-          {hud.mutators.noBrake && <p className="mt-1 text-amber-300">No-brake mode is active.</p>}
+          {props.mode==="solo" && hud.mutators.noBrake && <p className="mt-1 text-amber-300">No-brake mode is active.</p>}
         </div>
       )}
 
@@ -271,7 +269,7 @@ export function InGameHUD(props: InGameHUDProps) {
           onClick={e => {props.onCallout(opt.id); e.currentTarget.blur();}} style={{backgroundColor:opt.bgHex}}
           className="text-white rounded-full border border-white/60 font-bold text-[10px] px-2 py-1 shadow">{opt.label}</button>)}
       </div>}
-      <div className={styles.footer}>
+      <div className={styles.footer} data-coop={props.mode==="coop"}>
         <div className={styles.crew} style={{ "--crew-count": Math.max(crew.length, 1) } as React.CSSProperties}>
           {crew.map((seat) => {
             const meta = BEAR_SLOTS[seat.seatIndex];
@@ -297,7 +295,7 @@ export function InGameHUD(props: InGameHUDProps) {
                     style={{ backgroundColor: meta.bodyHex }}
                   />
                   <span className="text-[11px] sm:text-xs font-extrabold truncate flex-1">
-                    {seat.name}
+                    {seat.name}{seat.directionArrow && <span title={seat.directionLabel} aria-label={seat.directionLabel}> {seat.directionArrow}</span>}
                   </span>
                   {seat.speaking && <Volume2 className="w-3.5 h-3.5 text-lime-300 shrink-0 animate-pulse" />}
                 </div>
@@ -317,7 +315,8 @@ export function InGameHUD(props: InGameHUDProps) {
         <TouchDriveControls mode={props.mode} onInput={props.onTouchControls}
           settingsOpen={showSettings} onCloseSettings={() => setShowSettings(false)}
           sfxMuted={props.sfxMuted} onToggleSfx={props.onToggleSfx}
-          boostCharge={hud.boostCharge} boosting={hud.boosting} boostLocked={hud.boostLocked} />
+          boostCharge={hud.boostCharge} boosting={hud.boosting} boostLocked={hud.boostLocked}
+          directionArrow={crew.find(s=>s.isLocal)?.directionArrow} directionLabel={crew.find(s=>s.isLocal)?.directionLabel} />
       </div>
     </div>
   );

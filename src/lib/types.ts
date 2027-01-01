@@ -1,6 +1,6 @@
 import type { CosmeticsConfig, MutatorConfig } from "@/game/features/catalog";
 import type { GhostSample } from "@/game/features/ghostAndRival";
-export const MIN_COOP_PLAYERS = 2;
+export const MIN_COOP_PLAYERS = 3;
 export const SOLO_SEATS = 4;
 
 export type BearColorKey = "black" | "blue" | "orange" | "green" | "purple" | "pink";

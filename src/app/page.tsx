@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DEFAULT_MUTATORS, DEFAULT_COSMETICS, rulesKey, sanitizeCosmetics, validRulesKey, mutatorsForRulesKey, type MutatorConfig, type CosmeticsConfig } from "@/game/features/catalog";
+import { DEFAULT_MUTATORS, DEFAULT_COSMETICS, rulesKey, fixedCoopRulesKey, sanitizeCosmetics, validRulesKey, mutatorsForRulesKey, type MutatorConfig, type CosmeticsConfig } from "@/game/features/catalog";
 import type { GhostSample } from "@/game/features/ghostAndRival";
 import { BEAR_SLOTS, type RoomState } from "@/lib/types";
 import { WebRTCManager, type GamePeerState } from "@/lib/webrtc";
@@ -79,7 +79,7 @@ export default function HomePage() {
   const activeCourseId = roomCode ? courseIdForRoom(roomCode) : selectedCourseId;
   const activeMutators = room?.mutators ?? mutators;
   const activeCosmetics = room?.cosmetics ?? cosmetics;
-  const activeRules = rulesKey(activeMutators);
+  const activeRules = room ? fixedCoopRulesKey(activeMutators,room.players.length) : rulesKey(activeMutators);
   useEffect(() => {
     try { setCosmetics(sanitizeCosmetics(JSON.parse(localStorage.getItem("raft_deluxe_style") ?? "null"))); } catch {}
   }, []);
@@ -353,7 +353,7 @@ export default function HomePage() {
             teamNames: summary.teamNames,
             timeMs: summary.timeMs,
             popsCount: summary.popsCount,
-            playerCount: summary.playerCount, mutators: summary.mutators, ghostPath: summary.ghostPath
+            playerCount: summary.playerCount, mutators: summary.mutators, ghostPath: summary.ghostPath, fixedCrew: summary.mode==="coop"
           })
         });
         if (res.ok) {

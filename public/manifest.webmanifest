@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Fart Raft",
   "short_name": "Fart Raft",
-  "description": "Steer together in a chaotic 3D raft game with 2–6 player co-op and Solo Practice.",
+  "description": "Steer together in a chaotic 3D raft game with 3–6 player co-op and Solo Practice.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

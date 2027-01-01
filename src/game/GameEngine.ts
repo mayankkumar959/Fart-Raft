@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { balancedCrewDirections, type ThrustDirection } from "./fixedCoop";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, SOLO_SEATS, isRaftSeat, type RoomPlayer } from "@/lib/types";
 import type { GameEventPacket, NetPacket, PlayerInputPacket, WebRTCManager, WorldSnapshotPacket } from "@/lib/webrtc";
 import { computeComedyAwards, computeRunMedal, type SeatTelemetry } from "./features/awards";
@@ -119,6 +120,8 @@ export class GameEngine {
   private vx = 0;
   private vz = 0;
   private raftAngle = 0;
+  private coopHeading = 0;
+  private coopDirections: ThrustDirection[] = [];
   private angularVel = 0;
   private nearestSampleIdx = 4;
 
@@ -292,7 +295,12 @@ export class GameEngine {
     this.ghostRaft = createGhostRaftController(this.scene, cfg.topGhostPath);
     this.rivalRaft = createRivalRaftController(this.scene, this.layout, this.mutators.rivalRaft);
 
-    this.raftRig = buildRaftRig(this.seatCount, this.cosmetics);
+    if(this.mode==="coop"){
+      this.coopDirections=balancedCrewDirections(this.roomPlayers.map(p=>p.seatIndex));
+      const cp=this.layout.checkpoints[0];
+      this.coopHeading=Math.atan2(-cp.tx,-cp.tz);
+    }
+    this.raftRig = buildRaftRig(this.seatCount, this.cosmetics, this.mode==="coop"?this.coopDirections.map(p=>p.seatIndex):undefined);
     this.scene.add(this.raftRig.root);
     this.refreshOccupiedSeats();
     this.particles = new ParticleSystem(this.scene);
@@ -343,10 +351,7 @@ export class GameEngine {
     this.handlePointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
       this.sound.unlock();
-      if (this.mode === "coop" && e.pointerType !== "touch") {
-        this.mouseFartPointer = e.pointerId;
-        this.renderer.domElement.setPointerCapture(e.pointerId);
-      }
+
     };
     this.handlePointerUp = (event) => {
       if (event.pointerId === this.mouseFartPointer) this.mouseFartPointer = null;
@@ -482,9 +487,9 @@ export class GameEngine {
           (packet.lean === -1 || packet.lean === 0 || packet.lean === 1)) {
         this.remoteInputs.set(packet.seatIndex, {
           farting: packet.farting,
-          boost: packet.boost === true,
-          braking: packet.braking,
-          lean: packet.lean,
+          boost: false,
+          braking: false,
+          lean: 0,
           updatedAt: performance.now()
         });
       }
@@ -519,8 +524,8 @@ export class GameEngine {
     this.rz = THREE.MathUtils.lerp(this.rz, s.z, 0.45);
     this.vx = s.vx;
     this.vz = s.vz;
-    this.raftAngle = s.angle;
-    this.angularVel = s.angularVel;
+    this.raftAngle = this.mode==="coop"?this.coopHeading:s.angle;
+    this.angularVel = this.mode==="coop"?0:s.angularVel;
     this.elapsedMs = s.elapsedMs;
     this.runActive = s.runActive;
     this.checkpointIndex = s.checkpointIndex;
@@ -676,13 +681,14 @@ export class GameEngine {
     this.rz = cp.z;
     this.vx = 0;
     this.vz = 0;
-    this.raftAngle = Math.atan2(-cp.tx, -cp.tz);
+    this.raftAngle = this.mode==="coop"?this.coopHeading:Math.atan2(-cp.tx,-cp.tz);
     this.angularVel = 0;
     this.nearestSampleIdx = cp.sampleIndex;
     this.raftRig.root.visible = true;
     this.raftRig.root.position.set(this.rx, 0, this.rz);
     this.raftRig.root.rotation.y = this.raftAngle;
-    this.camForward.set(cp.tx, cp.tz);
+    const heading=this.mode==="coop"?this.layout.checkpoints[0]:cp;
+    this.camForward.set(heading.tx,heading.tz);
     if (playSplash) {
       this.sound.playWaterSplash(0.8);
       this.particles.spawnRipple(this.rx, this.rz, 1.0, 4.2, 0.9);
@@ -791,22 +797,14 @@ export class GameEngine {
   }
 
   private readCoopInput() {
-    return {
-      thrust: this.keys.has("Space") || this.keys.has("KeyW") || this.keys.has("ArrowUp") ||
-        this.mouseFartPointer !== null || this.touchAction.thrust,
-      boost: this.keys.has("KeyB") || this.touchAction.boost,
-      brake: !this.mutators.noBrake && (this.keys.has("KeyS") || this.keys.has("ArrowDown") ||
-        this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.touchAction.brake),
-      turn: Math.sign(Number(this.keys.has("KeyA") || this.keys.has("ArrowLeft")) -
-        Number(this.keys.has("KeyD") || this.keys.has("ArrowRight")) + this.touchAction.turn)
-    };
+    return { thrust: this.keys.has("Space") || this.touchAction.thrust, boost:false, brake:false, turn:0 };
   }
 
   private sendGuestInput(farting: boolean, braking: boolean, lean: number, boost = false): void {
     const host = this.roomPlayers.find((player) => player.isHost);
     if (!host) return;
     const packet: PlayerInputPacket = {
-      type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex, farting, braking, lean, boost
+      type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex, farting, braking: false, lean: 0, boost: false
     };
     this.webrtc?.sendTo(host.playerId, packet);
   }
@@ -889,37 +887,24 @@ export class GameEngine {
       return { farting, braking, leans, boosts };
     }
 
-    // CO-OP MULTIPLAYER MODE
-    const { thrust: localFart, brake: localBrake, turn: localLean, boost: localBoost } = this.readCoopInput();
+    // Fixed-seat co-op: only the local bear's thrust is accepted.
+    const { thrust: localFart } = this.readCoopInput();
     if (!this.isHost) {
       this.netSyncAccum += dt;
       if (this.netSyncAccum >= 0.033) {
         this.netSyncAccum = 0;
-        this.sendGuestInput(localFart, localBrake, localLean, localBoost);
+        this.sendGuestInput(localFart, false, 0, false);
       }
-      return { farting: this.seatFarting, braking: this.seatBraking, leans, boosts };
+      return { farting: this.seatFarting, braking, leans, boosts };
     }
-
     const now = performance.now();
     for (let s = 0; s < this.seatCount; s++) {
-      let boostRequested = false;
-      if (s === this.localSeatIndex) {
-        farting[s] = localFart;
-        braking[s] = localBrake;
-        leans[s] = localLean;
-        boostRequested = localBoost;
-      } else {
-        const rem = this.roomPlayers.some((player) => player.seatIndex === s) ? this.remoteInputs.get(s) : undefined;
-        if (rem && now - rem.updatedAt < 1200) {
-          farting[s] = rem.farting;
-          braking[s] = !this.mutators.noBrake && rem.braking;
-          leans[s] = rem.lean;
-          boostRequested = rem.boost;
-        }
+      if (!this.roomPlayers.some(p=>p.seatIndex===s)) continue;
+      if (s === this.localSeatIndex) farting[s] = localFart;
+      else {
+        const remote = this.remoteInputs.get(s);
+        if (remote && now - remote.updatedAt < 1200) farting[s] = remote.farting;
       }
-      this.seatBoost[s] = stepBoost(this.seatBoost[s], boostRequested, !braking[s] && !this.finished, dt);
-      boosts[s] = this.seatBoost[s].active;
-      if (boosts[s]) farting[s] = true;
     }
     return { farting, braking, leans, boosts };
   }
@@ -1012,7 +997,7 @@ export class GameEngine {
         thrustSumX -= outX;
         thrustSumZ -= outZ;
 
-        this.angularVel += Math.sin(this.worldTime * 4.5 + s * 1.7) * 0.42 * dt;
+        if(this.mode==="solo")this.angularVel += Math.sin(this.worldTime * 4.5 + s * 1.7) * 0.42 * dt;
 
         if (this.seatFartCooldown[s] <= 0) {
           this.seatFartCooldown[s] = isSpicy ? 0.18 : 0.24;
@@ -1055,7 +1040,7 @@ export class GameEngine {
       }
     }
 
-    if (Math.abs(totalLean) > 0.05) {
+    if (this.mode==="solo" && Math.abs(totalLean) > 0.05) {
       this.angularVel += totalLean * 2.6 * dt;
     }
 
@@ -1065,7 +1050,7 @@ export class GameEngine {
       const state = { rx: this.rx, rz: this.rz, vx: this.vx, vz: this.vz, angularVel: this.angularVel };
       const result = this.upgradeRuntime.stepPhysics(state, this.worldTime, dt);
       this.rx = state.rx; this.rz = state.rz;
-      this.vx = state.vx; this.vz = state.vz; this.angularVel = state.angularVel;
+      this.vx = state.vx; this.vz = state.vz; this.angularVel = this.mode==="coop"?0:state.angularVel;
       if (result.bounced) {
         this.sound.playWaterSplash(0.5);
         this.particles.spawnRipple(this.rx, this.rz, 1.2, 3.8, 0.65);
@@ -1105,7 +1090,8 @@ export class GameEngine {
 
     this.rx += this.vx * dt;
     this.rz += this.vz * dt;
-    this.raftAngle += this.angularVel * dt;
+    if(this.mode==="solo")this.raftAngle += this.angularVel * dt;
+    else {this.angularVel=0;this.raftAngle=this.coopHeading;}
 
     // Spicy Chili Pickups Check
     const grabbedChili = this.chiliManager.update(this.worldTime, dt, this.rx, this.rz, this.runActive && !this.finished);
@@ -1305,10 +1291,10 @@ export class GameEngine {
     const aheadIdx = Math.min(this.layout.samples.length - 1, this.nearestSampleIdx + 4);
     const ahead = this.layout.samples[aheadIdx] ?? this.layout.samples[0];
     const desiredFwd = new THREE.Vector2(ahead.tx, ahead.tz).normalize();
-    this.camForward.lerp(desiredFwd, Math.min(1, dt * 2.6)).normalize();
+    if(this.mode==="solo")this.camForward.lerp(desiredFwd, Math.min(1, dt * 2.6)).normalize();
 
-    const followDist = 15.8;
-    const followHeight = this.touchScreen && this.camera.aspect < 1 ? 15 : 13.6;
+    const followDist = this.mode==="coop"?11.8:15.8;
+    const followHeight = this.mode==="coop" ? (this.touchScreen&&this.camera.aspect<1?20:18) : this.touchScreen && this.camera.aspect < 1 ? 15 : 13.6;
 
     const targetPos = new THREE.Vector3(
       this.rx - this.camForward.x * followDist,
@@ -1317,9 +1303,9 @@ export class GameEngine {
     );
 
     const targetLook = new THREE.Vector3(
-      this.rx + this.camForward.x * 5.2,
+      this.rx + this.camForward.x * (this.mode==="coop"?0:5.2),
       0.8,
-      this.rz + this.camForward.y * 5.2
+      this.rz + this.camForward.y * (this.mode==="coop"?0:5.2)
     );
 
     this.camPos.lerp(targetPos, Math.min(1, dt * 5.5));
@@ -1362,7 +1348,9 @@ export class GameEngine {
         farting: this.seatFarting[i],
         braking: this.seatBraking[i],
         speaking: this.seatSpeaking[i],
-        pressure: this.seatPressure[i]
+        pressure: this.seatPressure[i],
+        directionArrow: this.mode==="coop"?this.coopDirections.find(p=>p.seatIndex===i)?.arrow:undefined,
+        directionLabel: this.mode==="coop"?this.coopDirections.find(p=>p.seatIndex===i)?.label:undefined
       };
     });
 

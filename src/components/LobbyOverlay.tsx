@@ -15,7 +15,8 @@ import {
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, MIN_COOP_PLAYERS, type RoomState } from "@/lib/types";
 import type { GamePeerState } from "@/lib/webrtc";
 import { courseIdForRoom, type CourseId } from "@/lib/courseIds";
-import { rulesKey, type CosmeticsConfig, type MutatorConfig } from "@/game/features/catalog";
+import { balancedCrewDirections } from "@/game/fixedCoop";
+import { fixedCoopRulesKey, type CosmeticsConfig, type MutatorConfig } from "@/game/features/catalog";
 import { CourseAndStylePicker } from "./CourseAndStylePicker";
 import { courseDetails } from "@/game/levels/catalog";
 import { LeaderboardPanel } from "./LeaderboardPanel";
@@ -71,6 +72,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
   const me = room.players.find((p) => p.playerId === props.localPlayerId);
 
   const inviteUrl = `${window.location.origin}/?room=${room.code}`;
+  const directions=balancedCrewDirections(room.players.map(p=>p.seatIndex));
   const allCrewConnected = room.players.every(p => p.playerId === props.localPlayerId || props.gamePeers[p.playerId]?.connected);
   const canLaunch = room.players.length >= MIN_COOP_PLAYERS && allCrewConnected;
 
@@ -94,7 +96,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
           <div className="flex items-center justify-between gap-3 mb-5">
             <div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-lime-400 border-2 border-slate-900 text-xs font-extrabold uppercase tracking-wider mb-2">
-                <Sparkles className="w-3.5 h-3.5" /> 2–6 Player Co-op
+                <Sparkles className="w-3.5 h-3.5" /> 3–6 Player Co-op
               </div>
               <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900 leading-none">
                 Fart <span className="text-sky-500">Raft</span>
@@ -114,7 +116,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
             <div className="space-y-4">
               <CourseAndStylePicker levelId={course.levelId} mutators={room.mutators} cosmetics={room.cosmetics}
                  onCosmeticsChange={() => {}} readOnlyCourse compact />
-              <p className="text-xs text-slate-600">Course, style and chaos rules are locked for this room. Create a new room to change them.</p>
+              <p className="text-xs text-slate-600">Crew seats are balanced when the race starts and stay fixed. Each bear has one FART button; nobody can rotate the raft.</p>
               <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900 text-white rounded-2xl p-4">
                 <div>
                   <div className="text-[11px] uppercase tracking-widest text-slate-400 font-bold">Room Code</div>
@@ -202,7 +204,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                             {occupant ? occupant.nickname : "Empty Seat"}
                           </div>
                           <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5">
-                            <span>{slot.label}</span>
+                            <span>{slot.label}{occupant&&room.players.length>=MIN_COOP_PLAYERS && <strong title={directions.find(d=>d.seatIndex===slot.seatIndex)?.label}> {directions.find(d=>d.seatIndex===slot.seatIndex)?.arrow}</strong>}</span>
                             {occupant && (
                               <span
                                 className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
@@ -280,7 +282,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
                     className="cartoon-btn flex-1 py-4 rounded-2xl bg-lime-400 hover:bg-lime-300 disabled:opacity-50 border-[3px] border-slate-900 text-slate-950 font-extrabold text-lg flex items-center justify-center gap-2"
                   >
                     <Play className="w-5 h-5 fill-slate-950" />
-                    {canLaunch ? `LAUNCH RAFT (${room.players.length} PLAYERS)` : room.players.length < MIN_COOP_PLAYERS ? "INVITE AT LEAST ONE FRIEND" : "WAITING FOR ALL PLAYERS TO CONNECT"}
+                    {canLaunch ? `LAUNCH RAFT (${room.players.length} PLAYERS)` : room.players.length < MIN_COOP_PLAYERS ? "NEED AT LEAST 3 PLAYERS" : "WAITING FOR ALL PLAYERS TO CONNECT"}
                   </button>
                 ) : (
                   <button
@@ -301,7 +303,7 @@ export function LobbyOverlay(props: LobbyOverlayProps) {
 
         {/* Right Side: Global Leaderboard */}
         <div className="lg:col-span-5">
-          <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={course.levelId} ruleKey={rulesKey(room.mutators)} />
+          <LeaderboardPanel refreshTrigger={props.leaderboardRefresh} courseId={course.levelId} ruleKey={fixedCoopRulesKey(room.mutators,room.players.length)} />
         </div>
       </div>
     </div>

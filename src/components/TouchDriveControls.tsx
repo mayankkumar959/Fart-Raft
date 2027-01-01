@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCcw, RotateCw, Zap, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, RotateCcw, RotateCw, Zap, Flame, Volume2, VolumeX, X } from "lucide-react";
 import { NEUTRAL_TOUCH_INPUT, type GameMode, type TouchDriveInput } from "@/game/types";
 import { screenTilt, tiltDirection } from "@/game/tiltSteering";
 import { composeTouchInput, type DriveAction } from "@/game/touchDrive";
@@ -20,9 +20,11 @@ interface TouchDriveControlsProps {
   boostCharge: number;
   boosting: boolean;
   boostLocked: boolean;
+  directionArrow?: string;
+  directionLabel?: string;
 }
 
-export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSettings, sfxMuted, onToggleSfx, boostCharge, boosting, boostLocked }: TouchDriveControlsProps) {
+export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSettings, sfxMuted, onToggleSfx, boostCharge, boosting, boostLocked, directionArrow, directionLabel }: TouchDriveControlsProps) {
   const held = useRef(new Map<string, DriveAction>());
   const [active, setActive] = useState<ReadonlySet<DriveAction>>(new Set());
   const [steering, setSteering] = useState<Steering>("manual");
@@ -225,7 +227,7 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
           {sfxMuted ? <VolumeX size={20} aria-hidden /> : <Volume2 size={20} aria-hidden />}
           <span>Game sound</span><b>{sfxMuted ? "Off" : "On"}</b>
         </button>
-        <div className={styles.mobileSettings}>
+        {mode==="solo" && <div className={styles.mobileSettings}>
           <strong>Mobile steering</strong>
           <div role="group" aria-label="Steering mode" className={styles.modePicker}>
             <button type="button" aria-pressed={steering === "manual"} onClick={() => setManual()}>Manual</button>
@@ -234,13 +236,17 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
           </div>
           <small>{steering === "gyro" ? "Tilt left or right. Up/down arrows and Boost stay on the right." : "Tap arrows on the left to steer."}</small>
           {notice && <p className={styles.tiltNotice} role="status">{notice}</p>}
-        </div>
+        </div>}
       </section>
     )}
-    <div className={styles.touch} aria-label="Touch controls" onContextMenu={event => event.preventDefault()}>
+    {mode==="coop" ? <div className={styles.coopFartDock} aria-label="Co-op movement" onContextMenu={event=>event.preventDefault()}>
+      <span className={styles.coopDirection}>YOUR THRUST {directionArrow ?? "↑"} · {directionLabel ?? "Fixed direction"}</span>
+      {control("thrust","Hold to fart",<Flame aria-hidden />,"FART")}
+      <small>Hold / Space · release to stop</small>
+    </div> : <div className={styles.touch} aria-label="Touch controls" onContextMenu={event => event.preventDefault()}>
       {notice && !settingsOpen && <p className={styles.touchNotice} role="status">{notice}</p>}
       <div className={styles.leftControls}>
-        {mode === "solo" && (
+        {(
           <div className={styles.spinPad} role="group" aria-label="Spin raft">
             {control("turnLeft", "Spin left", <RotateCcw aria-hidden />)}
             {control("turnRight", "Spin right", <RotateCw aria-hidden />)}
@@ -248,8 +254,8 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
         )}
         {steering === "manual" ? (
           <div className={styles.turnPad} role="group" aria-label="Left and right steering">
-            {control(mode === "solo" ? "left" : "turnLeft", mode === "solo" ? "Move left" : "Turn left", <ArrowLeft aria-hidden />)}
-            {control(mode === "solo" ? "right" : "turnRight", mode === "solo" ? "Move right" : "Turn right", <ArrowRight aria-hidden />)}
+            {control("left", "Move left", <ArrowLeft aria-hidden />)}
+            {control("right", "Move right", <ArrowRight aria-hidden />)}
           </div>
         ) : (
           <div className={styles.tiltMeter} role="status" aria-label="Tilt steering direction" data-tilt={tilt}>
@@ -259,14 +265,14 @@ export function TouchDriveControls({ mode, onInput, settingsOpen, onCloseSetting
       </div>
       <div className={styles.actionPad} role="group" aria-label="Forward and backward controls">
         <div className={styles.mainActions}>
-          {control("forward", mode === "solo" ? "Move forward" : "Thrust forward", <ArrowUp aria-hidden />)}
-          {control("backward", mode === "solo" ? "Move backward" : "Brake raft", <ArrowDown aria-hidden />)}
+          {control("forward", "Move forward", <ArrowUp aria-hidden />)}
+          {control("backward", "Move backward", <ArrowDown aria-hidden />)}
         </div>
       </div>
       <div className={styles.boostDock} aria-label="Rechargeable boost">
         {control("boost", "Boost", <Zap aria-hidden />, "Boost")}
       </div>
-    </div>
+    </div>}
     </>
   );
 }

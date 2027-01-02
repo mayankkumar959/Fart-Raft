@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { pullSignals, pushSignal } from "@/lib/db";
+import { hasActiveRoomMembers, pullSignals, pushSignal } from "@/lib/db";
+
+import { hasVoiceSession } from "@/lib/voice-session";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +16,8 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "roomCode and playerId required" }, { status: 400 });
     }
 
+    if (!hasVoiceSession(req,roomCode,playerId)) return NextResponse.json({error:"Join room first."},{status:401});
+    if (!await hasActiveRoomMembers(roomCode,[playerId])) return NextResponse.json({error:"Membership expired."},{status:410});
     const signals = await pullSignals(roomCode, playerId, afterId);
     return NextResponse.json({ signals });
   } catch (err) {
@@ -35,6 +39,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing signaling fields" }, { status: 400 });
     }
 
+    if (!hasVoiceSession(req,roomCode,fromPlayerId)) return NextResponse.json({error:"Join room first."},{status:401});
+    if (toPlayerId===fromPlayerId || !await hasActiveRoomMembers(roomCode,[fromPlayerId,toPlayerId]) || JSON.stringify(payload).length>64000)
+      return NextResponse.json({error:"Invalid signaling target or payload."},{status:400});
     await pushSignal(roomCode, fromPlayerId, toPlayerId, signalType, payload);
     return NextResponse.json({ ok: true });
   } catch (err) {

@@ -76,7 +76,7 @@ function guest(){
  Object.assign(g,{matchEpoch:1,runId:1,mode:"coop",seatCount:6,coopHeading:0,finished:true,elapsedMs:50000,worldTime:50,checkpointIndex:4,
  roomPlayers:players,isHost:false,localSeatIndex:2,localPlayerId:"guest",inputSession:"test",pressCount:0,lastGuestFart:null,lastGuestInputMs:-Infinity,
  webrtc:null,guestPaused:false,lastHostSnapshotAt:performance.now(),hostPauseSignaled:false,
- remoteMotion:new SnapshotMotion(),guestHasPose:true,lastSnapshotElapsed:50000,lastSnapshotPopping:false,lastSnapshotPopCount:0,
+ remoteMotion:new SnapshotMotion(),guestHasPose:true,popTimer:0,lastSnapshotElapsed:50000,lastSnapshotPopping:false,lastSnapshotPopCount:0,
  rx:0,rz:0,vx:0,vz:0,nearestSampleIdx:0,layout,levelId:"original",courseName:"Classic Rapids",mutators:CLASSIC_MUTATORS,
  cameraCenter:new THREE.Vector3(),trackRig:{setCheckpointActivated:noop},raftRig:{root:{visible:true}},chiliManager:{resetAll:noop,applyCooldowns:noop},rivalRaft:{reset:noop},
  sound:{playVictoryFanfare:noop},particles:{spawnVictoryConfetti:noop},readCoopInput:()=>({thrust:false}),

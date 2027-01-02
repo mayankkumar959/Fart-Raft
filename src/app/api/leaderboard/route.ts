@@ -1,5 +1,7 @@
 import { CLASSIC_MUTATORS, rulesKey, fixedCoopRulesKey, validRulesKey } from "@/game/features/catalog";
 import { getRoom } from "@/lib/db";
+import { hasVoiceSession } from "@/lib/voice-session";
+import { issueRaceTicket, readRaceTicket, verifyRaceResult } from "@/lib/race-ticket";
 import { MIN_COOP_PLAYERS } from "@/lib/types";
 import { NextRequest, NextResponse } from "next/server";
 import { courseIdForRoom, isCourseId, leaderboardScope } from "@/lib/courseIds";
@@ -27,29 +29,43 @@ export async function POST(req: NextRequest) {
   }
   try {
     const body = await req.json();
-    const mode = body.mode === "coop" ? "coop" : "solo";
-    const roomCode = body.roomCode ? String(body.roomCode).trim().toUpperCase() : null;
-    const level = body.levelId ?? (mode === "coop" ? courseIdForRoom(roomCode) : "original");
-    if (!isCourseId(level) || (mode === "coop" && (!roomCode || !/^(?:[A-Z2-9]{6}|0[1-8][A-Z2-9]{4})$/.test(roomCode) || courseIdForRoom(roomCode) !== level))) {
-      return NextResponse.json({ error: "Invalid course or room." }, { status: 400 });
+    if (body.action === "start") {
+      const mode = body.mode === "coop" ? "coop" : "solo";
+      const roomCode = typeof body.roomCode === "string" ? body.roomCode.trim().toUpperCase() : null;
+      const playerId = typeof body.playerId === "string" ? body.playerId.trim() : "";
+      const level = body.levelId;
+      if (!playerId || playerId.length>64 || !isCourseId(level)) return NextResponse.json({error:"Invalid race."},{status:400});
+      if (mode==="coop") {
+        if (!roomCode || courseIdForRoom(roomCode)!==level || !hasVoiceSession(req,roomCode,playerId))
+          return NextResponse.json({error:"Join the room as host first."},{status:401});
+        const room=await getRoom(roomCode);
+        if (!room || room.status!=="playing" || room.hostPlayerId!==playerId || room.players.length<MIN_COOP_PLAYERS || room.matchEpoch!==body.matchEpoch)
+          return NextResponse.json({error:"Crew is not racing in this match."},{status:409});
+        const ticket=issueRaceTicket({mode,level,roomCode,matchEpoch:room.matchEpoch,playerId,rule:fixedCoopRulesKey(room.mutators,room.players.length),teamNames:room.players.map(p=>p.nickname.trim().slice(0,20)||"Bear")});
+        return ticket?NextResponse.json({ticket}):NextResponse.json({error:"Race sessions unavailable."},{status:503});
+      }
+      const name=typeof body.nickname==="string"?body.nickname.trim().slice(0,20):"";
+      if(!name)return NextResponse.json({error:"Name required."},{status:400});
+      const ticket=issueRaceTicket({mode,level,roomCode:null,matchEpoch:0,playerId,rule:rulesKey(body.mutators??CLASSIC_MUTATORS),teamNames:[name]});
+      return ticket?NextResponse.json({ticket}):NextResponse.json({error:"Race sessions unavailable."},{status:503});
     }
-    if (![body.timeMs, body.popsCount ?? 0, body.playerCount ?? 1].every(value => Number.isFinite(Number(value)))) {
-      return NextResponse.json({ error: "Invalid run statistics." }, { status: 400 });
-    }
-    const room = mode === "coop" && roomCode ? await getRoom(roomCode) : null;
-    if(mode==="coop"&&body.fixedCrew===true&&(!room||room.status!=="playing"||room.players.length<MIN_COOP_PLAYERS))return NextResponse.json({error:"Fixed crew is no longer racing."},{status:409});
-    const rule = mode==="coop"&&body.fixedCrew===true ? fixedCoopRulesKey(room?.mutators??body.mutators??CLASSIC_MUTATORS,room?.players.length??Number(body.playerCount)) : rulesKey(room?.mutators ?? body.mutators ?? CLASSIC_MUTATORS);
-    const entry = await recordLeaderboardRun({
-      roomCode: leaderboardScope(level, roomCode, mode),
-      mode,
-      teamNames: Array.isArray(body.teamNames) ? body.teamNames.map(String) : ["Bear"],
-      timeMs: Number(body.timeMs ?? 0),
-      popsCount: Number(body.popsCount ?? 0),
-      playerCount: Number(body.playerCount ?? 1), rulesKey: rule, ghostPath: body.ghostPath
+    // Every score must reference a server-issued race. No arbitrary public
+    // statistics or legacy unsigned submissions. Roster and rules are signed
+    // once at start, so a guest leaving just after victory doesn't erase a run.
+    const claims=readRaceTicket(body.ticket);
+    if (!claims) return NextResponse.json({error:"Missing or expired race ticket."},{status:401});
+    if (claims.mode==="coop" && (!claims.roomCode || !hasVoiceSession(req,claims.roomCode,claims.playerId)))
+      return NextResponse.json({error:"Only the original host may save this race."},{status:403});
+    const verified=verifyRaceResult(claims,body.timeMs,body.popsCount,body.ghostPath);
+    if(!verified)return NextResponse.json({error:"Race timing or course trace could not be verified."},{status:422});
+    const entry=await recordLeaderboardRun({
+      roomCode:leaderboardScope(claims.level,claims.roomCode,claims.mode),
+      mode:claims.mode,teamNames:claims.teamNames,playerCount:claims.teamNames.length,
+      rulesKey:claims.rule,attemptId:claims.id,...verified
     });
-    return NextResponse.json({ entry });
+    return NextResponse.json({entry});
   } catch (err) {
-    console.error("POST /api/leaderboard error:", err);
-    return NextResponse.json({ error: "Failed to record run" }, { status: 500 });
+    console.error("POST /api/leaderboard error:",err);
+    return NextResponse.json({error:"Failed to record run"},{status:500});
   }
 }

@@ -9,6 +9,7 @@ import type { RunFinishSummary } from "@/game/types";
 interface VictoryModalProps {
   summary: RunFinishSummary;
   savedToLeaderboard: boolean;
+  saveError?: string | null;
   onPlayAgain?: () => void;
   onBackToLobby: () => void;
 }
@@ -102,6 +103,7 @@ function downloadChallengeCard(summary: RunFinishSummary): void {
 export function VictoryModal({
   summary,
   savedToLeaderboard,
+  saveError,
   onPlayAgain,
   onBackToLobby
 }: VictoryModalProps) {
@@ -198,6 +200,7 @@ export function VictoryModal({
           </div>
         )}
 
+        {saveError && <p role="status" className="mb-3 text-sm text-amber-800">{saveError}</p>}
         <button
           type="button"
           onClick={() => void handleShareChallenge()}

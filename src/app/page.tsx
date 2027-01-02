@@ -74,6 +74,7 @@ export default function HomePage() {
   const [sfxMuted, setSfxMuted] = useState<boolean>(false);
   const [finishSummary, setFinishSummary] = useState<RunFinishSummary | null>(null);
   const [savedRun, setSavedRun] = useState<boolean>(false);
+  const [saveRunError, setSaveRunError] = useState<string | null>(null);
   const [leaderboardRefresh, setLeaderboardRefresh] = useState<number>(0);
 
   const roomCode = room?.code ?? null;
@@ -105,6 +106,22 @@ export default function HomePage() {
   const webrtcRef = useRef<WebRTCManager | null>(null);
   const [gameManager, setGameManager] = useState<{code:string;manager:WebRTCManager}|null>(null);
   const roomRef = useRef<RoomState | null>(null);
+  const raceTicketRef = useRef<Promise<string | null> | null>(null);
+  const saveGeneration = useRef(0);
+  function invalidateRunSave() {
+    saveGeneration.current++;
+    raceTicketRef.current = null;
+    setFinishSummary(null);setSavedRun(false);setSaveRunError(null);
+    runSubmittedRef.current=false;
+  }
+  function expireRoom(code:string) {
+    if (roomRef.current?.code!==code) return;
+    roomRef.current=null;
+    setRoom(null);setInGame(false);setInviteRoomCode(code);
+    invalidateRunSave();
+    setError("Connection expired. Rejoin your room when the crew is in the lobby.");
+    window.history.replaceState({}, "", `/?room=${code}`);
+  }
   function acceptRoom(next: RoomState, newRoom = false): boolean {
     const previous = roomRef.current;
     if (!newRoom && !shouldAcceptRoomUpdate(previous, next)) return false;
@@ -113,7 +130,7 @@ export default function HomePage() {
     setGameMode("coop");
     setInGame(next.status === "playing");
     if (next.status !== "playing" || !previous || previous.matchEpoch !== next.matchEpoch) {
-      setFinishSummary(null); setSavedRun(false); runSubmittedRef.current = false;
+      invalidateRunSave();
     }
     return true;
   }
@@ -201,11 +218,15 @@ export default function HomePage() {
         const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ playerId, action: "heartbeat" })
+          body: JSON.stringify({ playerId, action: "heartbeat" }),
+          signal: AbortSignal.timeout(6500)
         });
+        if (disposed || roomRef.current?.code!==roomCode) return;
+        if ([401,403,404,410].includes(res.status)) { expireRoom(roomCode); return; }
         if (!res.ok) return;
         const { room: nextRoom } = await res.json() as { room: RoomState };
         if (disposed || roomRef.current?.code !== roomCode || !nextRoom) return;
+        if (!nextRoom.players.some(p=>p.playerId===playerId)) { expireRoom(roomCode); return; }
         acceptRoom(nextRoom);
       } catch {
         // Retry on the next heartbeat.
@@ -225,9 +246,7 @@ export default function HomePage() {
     roomRef.current = null;
     setRoom(null);
     setGameMode("solo");
-    setFinishSummary(null);
-    setSavedRun(false);
-    runSubmittedRef.current = false;
+    invalidateRunSave();
     setInGame(true);
   };
 
@@ -315,11 +334,13 @@ export default function HomePage() {
         body: JSON.stringify({ playerId, action, seatIndex })
       });
       if (roomRef.current?.code !== actionCode) return;
+      if ([401,404,410].includes(res.status) && action !== "leave") { expireRoom(actionCode); return; }
       if (action === "leave") {
         roomRef.current = null;
         setRoom(null);
         setInviteRoomCode("");
         setInGame(false);
+        invalidateRunSave();
         window.history.replaceState({}, "", "/");
         return;
       }
@@ -349,38 +370,52 @@ export default function HomePage() {
     setFinishSummary(null);
   };
 
+  const handleRunStarted = useCallback(() => {
+    const currentRoom = roomRef.current;
+    if (gameMode === "coop" && currentRoom?.hostPlayerId!==playerId) return;
+    const body={action:"start",mode:gameMode,roomCode:currentRoom?.code??null,playerId,nickname,
+      levelId:activeCourseId,mutators:activeMutators,matchEpoch:currentRoom?.matchEpoch??0};
+    raceTicketRef.current=(async()=>{
+      // A token request never stalls local gameplay.
+      for(let attempt=0;attempt<2;attempt++){
+        try{
+          const res=await fetch("/api/leaderboard",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(3500)});
+          if(res.ok){const data=await res.json();return typeof data.ticket==="string"?data.ticket:null;}
+          if(res.status<500)return null;
+        }catch{}
+      }
+      return null;
+    })();
+  },[gameMode,playerId,nickname,activeCourseId,activeMutators]);
+
   const handleRunFinished = useCallback(
     async (summary: RunFinishSummary) => {
       setFinishSummary(summary);
       if (runSubmittedRef.current) return;
-      // Only Solo or Co-op Host submits once to avoid duplicates
-      const isHostLocal = gameMode === "solo" || room?.hostPlayerId === playerId;
+      const isHostLocal = gameMode === "solo" || roomRef.current?.hostPlayerId === playerId;
       if (!isHostLocal) return;
       runSubmittedRef.current = true;
-
+      const generation=saveGeneration.current;
+      const saveError=()=>{if(saveGeneration.current===generation)setSaveRunError("Race completed, but the leaderboard could not verify or save this run.");};
       try {
-        const res = await fetch("/api/leaderboard", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            roomCode: room?.code ?? null,
-            mode: summary.mode,
-            levelId: summary.levelId ?? activeCourseId,
-            teamNames: summary.teamNames,
-            timeMs: summary.timeMs,
-            popsCount: summary.popsCount,
-            playerCount: summary.playerCount, mutators: summary.mutators, ghostPath: summary.ghostPath, fixedCrew: summary.mode==="coop"
-          })
-        });
-        if (res.ok) {
-          setSavedRun(true);
-          setLeaderboardRefresh((c) => c + 1);
+        const ticket=await raceTicketRef.current;
+        if(!ticket){saveError();return;}
+        const body=JSON.stringify({ticket,timeMs:summary.timeMs,popsCount:summary.popsCount,ghostPath:summary.ghostPath});
+        for(let attempt=0;attempt<3;attempt++){
+          try{
+            const res=await fetch("/api/leaderboard",{method:"POST",headers:{"Content-Type":"application/json"},body,signal:AbortSignal.timeout(5000)});
+            if (res.ok) {
+              if(saveGeneration.current===generation)setSavedRun(true);
+              setLeaderboardRefresh(c=>c+1);
+              return;
+            }
+            if(res.status<500)break;
+          }catch{}
+          await new Promise(resolve=>setTimeout(resolve,350*(attempt+1)));
         }
-      } catch {
-        // Ignore
-      }
-    },
-    [gameMode, room, playerId, activeCourseId]
+        saveError();
+      }catch{saveError();}
+    },[gameMode,playerId]
   );
 
   const meInRoom = room?.players.find((p) => p.playerId === playerId);
@@ -391,11 +426,7 @@ export default function HomePage() {
     ? guestPings.length ? Math.max(...guestPings) : null
     : gamePeers[room?.hostPlayerId ?? ""]?.pingMs ?? null;
 
-  const clearRunResult = useCallback(() => {
-    setFinishSummary(null);
-    setSavedRun(false);
-    runSubmittedRef.current = false;
-  }, []);
+  const clearRunResult = useCallback(() => { invalidateRunSave(); }, []);
 
   const handleTouchInput = useCallback((input: TouchDriveInput) => {
     engineRef.current?.setTouchControls(input);
@@ -422,6 +453,7 @@ export default function HomePage() {
           onExitToLobby={handleBackToLobby}
           onHudUpdate={setHud}
           onRunReset={clearRunResult}
+          onRunStarted={handleRunStarted}
           onRunFinished={(s) => void handleRunFinished(s)}
         />
       )}
@@ -499,6 +531,7 @@ export default function HomePage() {
         <VictoryModal
           summary={finishSummary}
           savedToLeaderboard={savedRun}
+          saveError={saveRunError}
           onPlayAgain={isHost ? () => engineRef.current?.resetFullRun() : undefined}
           onBackToLobby={handleBackToLobby}
         />

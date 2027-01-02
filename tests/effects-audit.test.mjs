@@ -291,3 +291,22 @@ test('spiked wall hits at checkpoints cannot award progress, in all normal and r
  }
  assert(tested>=25,`tested checkpoints: ${tested}`);
 });
+
+test('respawn delay is included in race timer and popped input indicators are cleared',()=>{
+ const {h,step}=makeHost();
+ h.elapsedMs=10000;h.popTimer=1.28;h.seatFarting.fill(true);h.seatBraking.fill(true);
+ for(let i=0;i<1000;i++)step();
+ assert(Math.abs(h.elapsedMs-11000)<1e-6);
+ assert(h.popTimer>0);
+ assert(h.seatFarting.every(v=>!v)&&h.seatBraking.every(v=>!v));
+});
+test('after victory raft stays frozen and simulation no longer processes thrust or collisions',()=>{
+ const {h,layout,step,results}=makeHost();
+ for(const cp of layout.checkpoints.slice(1)){h.rx=cp.x;h.rz=cp.z;h.nearestSampleIdx=cp.sampleIndex;step();}
+ const f=layout.samples[layout.finishLineIndex];h.rx=f.x;h.rz=f.z;h.nearestSampleIdx=f.index;
+ step();assert(h.finished);assert.equal(results.length,1);
+ const before=[h.rx,h.rz,h.elapsedMs,h.popsCount];
+ h.computeLocalAndSeatInputs=()=>{throw Error('finished race processed input')};
+ for(let i=0;i<100;i++)step();
+ assert.deepEqual([h.rx,h.rz,h.elapsedMs,h.popsCount],before);assert.equal(results.length,1);
+});

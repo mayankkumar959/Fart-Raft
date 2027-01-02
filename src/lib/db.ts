@@ -14,7 +14,7 @@ interface MemoryStore {
   players: Map<string, RoomPlayer[]>;
   signals: SignalMessage[];
   nextSignalId: number;
-  leaderboard: LeaderboardEntry[];
+  leaderboard: Array<LeaderboardEntry & {attemptId?:string}>;
   nextRunId: number;
 }
 
@@ -123,6 +123,8 @@ export async function ensureSchema(): Promise<boolean> {
           ALTER TABLE rooms ADD COLUMN IF NOT EXISTS cosmetics JSONB;
           ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS rules_key VARCHAR(16) NOT NULL DEFAULT 'classic';
           ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS ghost_path JSONB;
+          ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS attempt_id VARCHAR(36);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_leaderboard_attempt ON leaderboard_runs(attempt_id);
           CREATE TABLE IF NOT EXISTS game_relay_states (room_code VARCHAR(8) NOT NULL, player_id VARCHAR(64) NOT NULL, payload JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(room_code,player_id), FOREIGN KEY(room_code,player_id) REFERENCES room_players(room_code,player_id) ON DELETE CASCADE);
         END $$`;
       schemaInitialized = true;
@@ -352,6 +354,19 @@ export async function joinRoom(
   return { room: await getRoom(cleanCode) };
 }
 
+export async function hasActiveRoomMembers(code: string, ids: string[]): Promise<boolean> {
+  const unique = [...new Set(ids)];
+  const clean = code.trim().toUpperCase();
+  const sql = getSql();
+  if (sql) {
+    await ensureSchema();
+    const rows = await sql`SELECT count(*)::int AS n FROM room_players WHERE room_code=${clean} AND player_id=ANY(${unique}::text[]) AND last_seen>NOW()-INTERVAL '45 seconds'`;
+    return Number(rows[0]?.n) === unique.length;
+  }
+  const room=await getRoom(clean);
+  return Boolean(room && unique.every(id=>room.players.some(p=>p.playerId===id)));
+}
+
 export async function updateRoomAction(
   code: string,
   playerId: string,
@@ -359,16 +374,18 @@ export async function updateRoomAction(
   seatIndex?: number
 ): Promise<RoomState | null> {
   const cleanCode = code.trim().toUpperCase();
-  const room = await getRoom(cleanCode);
-  if (!room) return null;
-
-  const isNeon = await ensureSchema();
   const sql = getSql();
+  const isNeon = await ensureSchema();
+  if (action === "heartbeat" && isNeon && sql) {
+    const rows=await sql`UPDATE room_players SET last_seen=NOW() WHERE room_code=${cleanCode} AND player_id=${playerId} AND last_seen>NOW()-INTERVAL '45 seconds' RETURNING player_id`;
+    if (!rows.length) return null;
+    return getRoom(cleanCode);
+  }
+  const room = await getRoom(cleanCode);
+  if (!room || !room.players.some(p=>p.playerId===playerId)) return null;
 
   if (isNeon && sql) {
-    if (action === "heartbeat") {
-      await sql`UPDATE room_players SET last_seen = NOW() WHERE room_code = ${cleanCode} AND player_id = ${playerId}`;
-    } else if (action === "toggle_ready") {
+    if (action === "toggle_ready") {
       await sql`
         UPDATE room_players
         SET is_ready = NOT is_ready, last_seen = NOW()
@@ -396,7 +413,7 @@ export async function updateRoomAction(
           AND (SELECT count(*) FROM room_players WHERE room_code = ${cleanCode}) >= ${MIN_COOP_PLAYERS}
       `]);
     } else if (action === "return_lobby" && room.hostPlayerId === playerId) {
-      await sql`UPDATE rooms SET status = 'lobby', match_epoch=match_epoch+1, updated_at = NOW() WHERE code = ${cleanCode} AND status='playing'`;
+      await sql`UPDATE rooms SET status = 'lobby', match_epoch=match_epoch+1, updated_at = NOW() WHERE code = ${cleanCode} AND host_player_id=${playerId} AND status='playing'`;
     } else if (action === "leave") {
       await sql.transaction([sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text,0))`,
         sql`UPDATE rooms SET status='lobby',match_epoch=match_epoch+1,updated_at=NOW() WHERE code=${cleanCode} AND status='playing' AND EXISTS(SELECT 1 FROM room_players WHERE room_code=${cleanCode} AND player_id=${playerId})`,
@@ -547,6 +564,7 @@ export async function recordLeaderboardRun(input: {
   playerCount: number;
   rulesKey?: string;
   ghostPath?: unknown;
+  attemptId?: string;
 }): Promise<LeaderboardEntry> {
   const cleanNames = input.teamNames.slice(0, MAX_COOP_PLAYERS).map((n) => n.trim().slice(0, 20) || "Bear");
   const safeTime = Math.max(5000, Math.min(3600000, Math.floor(input.timeMs)));
@@ -559,11 +577,13 @@ export async function recordLeaderboardRun(input: {
 
   if (isNeon && sql) {
     const rows = await sql`
-      INSERT INTO leaderboard_runs (room_code, mode, team_names, time_ms, pops_count, player_count, rules_key, ghost_path)
-      VALUES (${input.roomCode ?? null}, ${input.mode}, ${JSON.stringify(cleanNames)}::jsonb, ${safeTime}, ${safePops}, ${safeCount}, ${rule}, ${ghost ? JSON.stringify(ghost) : null}::jsonb)
+      INSERT INTO leaderboard_runs (room_code, mode, team_names, time_ms, pops_count, player_count, rules_key, ghost_path, attempt_id)
+      VALUES (${input.roomCode ?? null}, ${input.mode}, ${JSON.stringify(cleanNames)}::jsonb, ${safeTime}, ${safePops}, ${safeCount}, ${rule}, ${ghost ? JSON.stringify(ghost) : null}::jsonb, ${input.attemptId ?? null})
+      ON CONFLICT (attempt_id) DO NOTHING
       RETURNING id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at
     `;
-    const r = rows[0];
+    const r = rows[0] ?? (await sql`SELECT id, room_code, mode, team_names, time_ms, pops_count, player_count, created_at FROM leaderboard_runs WHERE attempt_id=${input.attemptId ?? null}`)[0];
+    if (!r) throw new Error("Run record missing");
     return {
       id: Number(r.id),
       roomCode: r.mode === "coop" && r.room_code ? String(r.room_code) : null,
@@ -576,7 +596,10 @@ export async function recordLeaderboardRun(input: {
     };
   }
 
-  const entry: LeaderboardEntry = {
+  const previous = input.attemptId && mem.leaderboard.find(e=>e.attemptId===input.attemptId);
+  if (previous) return {...previous, roomCode: previous.mode==="coop"?previous.roomCode:null};
+  const entry: LeaderboardEntry & {attemptId?:string} = {
+    attemptId: input.attemptId,
     id: mem.nextRunId++,
     roomCode: input.roomCode ?? null,
     mode: input.mode,

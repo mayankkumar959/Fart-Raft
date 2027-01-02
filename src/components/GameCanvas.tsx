@@ -25,6 +25,7 @@ interface GameCanvasProps {
   onExitToLobby: () => void;
   onHudUpdate: (hud: GameHudState) => void;
   onRunReset: () => void;
+  onRunStarted: () => void;
   onRunFinished: (summary: RunFinishSummary) => void;
 }
 
@@ -43,6 +44,7 @@ export function GameCanvas({
   onExitToLobby,
   onHudUpdate,
   onRunReset,
+  onRunStarted,
   onRunFinished
 }: GameCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -69,6 +71,7 @@ export function GameCanvas({
         webrtc,
         onHudUpdate,
         onRunReset,
+        onRunStarted,
         onRunFinished
       });
     } catch {

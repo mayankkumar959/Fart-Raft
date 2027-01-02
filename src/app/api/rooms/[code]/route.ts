@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getRoom, joinRoom, updateRoomAction } from "@/lib/db";
 
-import { hasVoiceSession, setVoiceSession } from "@/lib/voice-session";
+import { hasVoiceSession, roomSessionSecret, setVoiceSession } from "@/lib/voice-session";
 
 export const dynamic = "force-dynamic";
 
@@ -26,12 +26,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ cod
     const preferredSeat = typeof body.preferredSeat === "number" ? body.preferredSeat : undefined;
 
     if (!nickname) return NextResponse.json({ error: "Please enter your name." }, { status: 400 });
-    if (!playerId) {
+    if (!playerId || playerId.length > 64) {
       return NextResponse.json({ error: "playerId is required" }, { status: 400 });
     }
 
     const { code } = await params;
-    const existingRoom = process.env.ROOM_SESSION_SECRET?.trim() ? await getRoom(code) : null;
+    if (!roomSessionSecret()) return NextResponse.json({error:"Room sessions unavailable."},{status:503});
+    const existingRoom = await getRoom(code);
     if (existingRoom?.players.some((player) => player.playerId === playerId) && !hasVoiceSession(req, code, playerId)) {
       return NextResponse.json({ error: "This player is already in the room. Open the invite in a fresh tab." }, { status: 409 });
     }
@@ -61,14 +62,24 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ co
       | "leave";
     const seatIndex = typeof body.seatIndex === "number" ? body.seatIndex : undefined;
 
-    if (!playerId || !action) {
+    if (!playerId || !["heartbeat","toggle_ready","change_seat","start_game","return_lobby","leave"].includes(action)) {
       return NextResponse.json({ error: "playerId and action are required" }, { status: 400 });
     }
 
-    const room = await updateRoomAction((await params).code, playerId, action, seatIndex);
-    if (!room) {
-      return NextResponse.json({ error: "Room not found" }, { status: 404 });
+    const code = (await params).code.trim().toUpperCase();
+    if (!hasVoiceSession(req, code, playerId)) return NextResponse.json({error:"Room session expired. Rejoin the room."},{status:401});
+    if (action !== "heartbeat") {
+      const before = await getRoom(code);
+      if (!before) return NextResponse.json({error:"Room not found"},{status:404});
+      if (!before.players.some(p=>p.playerId===playerId)) return NextResponse.json({error:"Your membership expired. Rejoin the lobby."},{status:410});
+      if ((action === "start_game" || action === "return_lobby") && before.hostPlayerId !== playerId)
+        return NextResponse.json({error:"Only the host may do that."},{status:403});
     }
+    const room = await updateRoomAction(code, playerId, action, seatIndex);
+    if (!room) {
+      return NextResponse.json({ error: "Room membership expired. Rejoin the lobby." }, { status: 410 });
+    }
+    if (action !== "leave" && !room.players.some(p=>p.playerId===playerId)) return NextResponse.json({error:"Your membership expired. Rejoin the lobby."},{status:410});
     if (action === "start_game" && room.status !== "playing") {
       return NextResponse.json({ error: "The host can launch once at least three players are in the room." }, { status: 409 });
     }

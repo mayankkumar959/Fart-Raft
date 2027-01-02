@@ -70,6 +70,7 @@ export interface GameEngineConfig {
   webrtc?: WebRTCManager | null;
   onHudUpdate: (hud: GameHudState) => void;
   onRunReset: () => void;
+  onRunStarted?: () => void;
   onRunFinished: (summary: RunFinishSummary) => void;
 }
 
@@ -107,6 +108,7 @@ export class GameEngine {
 
   private onHudUpdate: (hud: GameHudState) => void;
   private onRunReset: () => void;
+  private onRunStarted?: () => void;
   private onRunFinished: (summary: RunFinishSummary) => void;
 
   // Physics State (Host-Authoritative)
@@ -240,6 +242,7 @@ export class GameEngine {
     this.webrtc = cfg.webrtc ?? null;
     this.onHudUpdate = cfg.onHudUpdate;
     this.onRunReset = cfg.onRunReset;
+    this.onRunStarted = cfg.onRunStarted;
     this.onRunFinished = cfg.onRunFinished;
 
     this.sound = new SoundEngine();
@@ -810,6 +813,9 @@ export class GameEngine {
     if (this.popTimer > 0 || this.finished) return;
     this.popsCount += 1;
     this.popTimer = 1.28;
+    this.seatFarting.fill(false);
+    this.seatBraking.fill(false);
+    this.prevSeatFarting.fill(false);
     this.seatBoost = this.seatBoost.map(b => ({ ...b, active: false }));
     this.spicyTimer = 0;
     this.vx = 0;
@@ -915,7 +921,7 @@ export class GameEngine {
     if (this.mode !== "coop" || this.isHost || !this.guestHasPose || !validRunId(this.runId)) return;
     const host = this.roomPlayers.find((player) => player.isHost);
     if (!host) return;
-    const farting = !this.guestPaused && this.readCoopInput().thrust;
+    const farting = !this.guestPaused && !this.finished && this.popTimer <= 0 && this.readCoopInput().thrust;
     const now = performance.now();
     if (farting && this.lastGuestFart !== true) this.pressCount++;
     if (!force && farting === this.lastGuestFart && now - this.lastGuestInputMs < 50) return;
@@ -1034,15 +1040,12 @@ export class GameEngine {
       if (this.bannerTimer <= 0) this.bannerText = null;
     }
 
-    if (this.popTimer > 0) {
-      this.popTimer -= dt;
-      if (this.popTimer <= 0) {
-        this.popTimer = 0;
-        this.respawnAtCheckpoint(this.checkpointIndex, true);
-      }
-      return;
-    }
+    // Continue the animation clock, but freeze the finished race's position,
+    // timer and input state until a rematch.
+    if (this.finished) return;
 
+    // Count respawn time as part of the real race. Sample the ghost during
+    // the pause too so recorded times remain aligned with the visible race.
     if (this.runActive && !this.finished) {
       this.elapsedMs += dt * 1000;
       this.ghostSampleAccum += dt;
@@ -1059,6 +1062,17 @@ export class GameEngine {
           a: Math.round(this.raftAngle * 100) / 100
         });
       }
+    }
+
+    if (this.popTimer > 0) {
+      this.seatFarting.fill(false);
+      this.seatBraking.fill(false);
+      this.popTimer -= dt;
+      if (this.popTimer <= 0) {
+        this.popTimer = 0;
+        this.respawnAtCheckpoint(this.checkpointIndex, true);
+      }
+      return;
     }
 
     const { farting, braking, leans, boosts } = this.computeLocalAndSeatInputs(dt);
@@ -1345,6 +1359,7 @@ export class GameEngine {
     // Start Timer when crossing START archway
     if (!this.runActive && !this.finished && progressLoc.sample.index >= this.layout.startLineIndex) {
       this.runActive = true;
+      this.onRunStarted?.();
       this.recordedGhost = [{ t: 0, x: Math.round(this.rx * 100) / 100, z: Math.round(this.rz * 100) / 100, a: Math.round(this.raftAngle * 100) / 100 }];
       this.sound.playCountdown(true);
       this.showBanner("GO! TOOT TO THE FINISH!", "countdown", 1.8);
@@ -1368,6 +1383,10 @@ export class GameEngine {
     if (!this.finished && this.runActive && this.checkpointIndex === this.layout.checkpoints.length - 1 && progressLoc.sample.index >= this.layout.finishLineIndex) {
       this.finished = true;
       this.runActive = false;
+      this.vx = this.vz = this.angularVel = 0;
+      this.seatFarting.fill(false);
+      this.seatBraking.fill(false);
+      this.seatBoost = this.seatBoost?.map(b => ({ ...b, active: false })) ?? [];
       this.sound.playVictoryFanfare();
       this.particles.spawnVictoryConfetti(this.rx, this.rz);
       this.showBanner("FINISH! SQUAD VICTORY!", "success", 5.0);

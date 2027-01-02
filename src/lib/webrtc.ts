@@ -307,7 +307,7 @@ export class WebRTCManager {
       }
       const res = await fetch(
         `/api/signaling?roomCode=${encodeURIComponent(this.roomCode)}&playerId=${encodeURIComponent(this.localPlayerId)}&afterId=${this.lastSignalId}`,
-        { cache: "no-store" }
+        { cache: "no-store", signal: AbortSignal.timeout(5000) }
       );
       if (!res.ok) return;
       const data = (await res.json()) as { signals?: SignalMessage[] };

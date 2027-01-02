@@ -51,10 +51,13 @@ CREATE INDEX IF NOT EXISTS idx_leaderboard_best_time
 -- Prepared locally; do not run against a live database until release is approved.
 DO $$ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('fart-raft-deluxe-additive-v1', 0));
+  ALTER TABLE rooms ADD COLUMN IF NOT EXISTS match_epoch INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE rooms ADD COLUMN IF NOT EXISTS mutators JSONB;
   ALTER TABLE rooms ADD COLUMN IF NOT EXISTS cosmetics JSONB;
   ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS rules_key VARCHAR(16) NOT NULL DEFAULT 'classic';
   ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS ghost_path JSONB;
+  ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS attempt_id VARCHAR(36);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_leaderboard_attempt ON leaderboard_runs(attempt_id);
 END $$;
 
 -- Bounded latest-state mailbox used only when real-time connections fail.

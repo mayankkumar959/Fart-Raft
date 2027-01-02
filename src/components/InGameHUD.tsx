@@ -255,11 +255,11 @@ export function InGameHUD(props: InGameHUDProps) {
 
       {/* CENTER DYNAMIC BANNER */}
       <div className={styles.banner}>
-        {hud.bannerText && (
+        {(hud.hostPaused || hud.bannerText) && (
           <div
             className={`px-6 py-2.5 rounded-full border-2 font-extrabold text-base sm:text-xl tracking-wide shadow-2xl ${bannerStyles}`}
           >
-            {hud.bannerText}
+            {hud.hostPaused ? "HOST PAUSED / WAITING FOR SYNC…" : hud.bannerText}
           </div>
         )}
       </div>

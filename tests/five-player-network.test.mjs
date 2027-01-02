@@ -58,7 +58,7 @@ for(const n of [2,3,4,5,6])test(`${n} players: isolated guests use relay, all se
  const failed=Array.from({length:Math.min(2,n-1)},(_,i)=>'p'+(n-1-i));
  const {players,managers,delivered}=managerSet(n,(a,b)=>(a==='p0'&&failed.includes(b))||(b==='p0'&&failed.includes(a)));
  const host=managers.get('p0'), input=[], state=new Map(), guestSnapshots=[];
- const engine={roomPlayers:players,isHost:true,remoteInputs:new Map(),mode:'coop',seatCount:6,localSeatIndex:0,seatBoost:Array.from({length:6},freshBoost),finished:false,mutators:{noBrake:false},
+ const engine={matchEpoch:1,runId:1,hostSuspended:false,roomPlayers:players,isHost:true,remoteInputs:new Map(),mode:'coop',seatCount:6,localSeatIndex:0,seatBoost:Array.from({length:6},freshBoost),finished:false,mutators:{noBrake:false},
    readCoopInput:()=>({thrust:false,brake:false,turn:0,boost:false})};
  host.onPacket=(id,p)=>{input.push({id,p});GameEngine.prototype.handleIncomingPacket.call(engine,id,p);};host.onPeerStateChange=p=>{state.clear();for(const [k,v]of Object.entries(p))state.set(k,v)};
  for(const p of players.slice(1)){const m=managers.get(p.playerId);m.onPacket=(id,pkt)=>guestSnapshots.push({to:p.playerId,id,pkt});}
@@ -66,7 +66,7 @@ for(const n of [2,3,4,5,6])test(`${n} players: isolated guests use relay, all se
  await flush();await flush();
  assert.equal([...state.values()].filter(p=>p.connected).length,n-1);
  for(const id of failed)assert.equal(state.get(id).transport,'relay');
- for(const p of players.slice(1)) managers.get(p.playerId).sendTo('p0',{type:'input',playerId:p.playerId,seatIndex:p.seatIndex,farting:true,boost:p.seatIndex===4,braking:false,lean:0});
+ for(const p of players.slice(1)) managers.get(p.playerId).sendTo('p0',{type:'input',matchEpoch:1,runId:1,inputSession:p.playerId,pressCount:1,playerId:p.playerId,seatIndex:p.seatIndex,farting:true,boost:p.seatIndex===4,braking:false,lean:0});
  await flush();
  assert.equal(input.length,n-1);
  assert.deepEqual(input.map(({id,p})=>[id,p.seatIndex]).sort(),players.slice(1).map(p=>[p.playerId,p.seatIndex]).sort());
@@ -74,7 +74,7 @@ for(const n of [2,3,4,5,6])test(`${n} players: isolated guests use relay, all se
  assert.deepEqual(computed.farting,Array.from({length:6},(_,i)=>i>0&&i<n));
  // Guest trying to fire a different seat is ignored.
  const original=engine.remoteInputs.get(0);
- GameEngine.prototype.handleIncomingPacket.call(engine,'p1',{type:'input',playerId:'p1',seatIndex:0,farting:true,braking:false,lean:0});
+ GameEngine.prototype.handleIncomingPacket.call(engine,'p1',{type:'input',matchEpoch:1,runId:1,inputSession:'p1',pressCount:1,playerId:'p1',seatIndex:0,farting:true,braking:false,lean:0});
  assert.equal(engine.remoteInputs.get(0),original);
  assert(computed.boosts.every(b=>!b)); assert(computed.braking.every(b=>!b));assert(computed.leans.every(b=>b===0));
  host.broadcast({type:'snapshot',x:1,z:2,seatFarting:Array.from({length:6},(_,i)=>i<n)});
@@ -115,12 +115,12 @@ for(const n of [2,3,4,5,6])test(`${n} players: both WebRTC transports blocked, H
  const {players,managers,delivered}=managerSet(n,()=>true,true);
  const host=managers.get('p0'), inputs=[], guests=[];
  let state;host.onPeerStateChange=s=>state=s;
- const engine={roomPlayers:players,isHost:true,remoteInputs:new Map(),mode:'coop',seatCount:6,localSeatIndex:0,seatBoost:Array.from({length:6},freshBoost),finished:false,mutators:{noBrake:false},readCoopInput:()=>({thrust:false,brake:false,turn:0,boost:false})};
+ const engine={matchEpoch:1,runId:1,hostSuspended:false,roomPlayers:players,isHost:true,remoteInputs:new Map(),mode:'coop',seatCount:6,localSeatIndex:0,seatBoost:Array.from({length:6},freshBoost),finished:false,mutators:{noBrake:false},readCoopInput:()=>({thrust:false,brake:false,turn:0,boost:false})};
  host.onPacket=(id,packet)=>{inputs.push(id);GameEngine.prototype.handleIncomingPacket.call(engine,id,packet);};
  for(const p of players.slice(1))managers.get(p.playerId).onPacket=()=>guests.push(p.playerId);
  for(const m of managers.values())m.pingPeers();await flush();await flush();
  assert.equal(Object.values(state).filter(p=>p.connected&&p.transport==='http').length,n-1);
- for(const p of players.slice(1))managers.get(p.playerId).sendTo('p0',{type:'input',playerId:p.playerId,seatIndex:p.seatIndex,farting:true,braking:false,lean:0,boost:p.seatIndex===5});
+ for(const p of players.slice(1))managers.get(p.playerId).sendTo('p0',{type:'input',matchEpoch:1,runId:1,inputSession:p.playerId,pressCount:1,playerId:p.playerId,seatIndex:p.seatIndex,farting:true,braking:false,lean:0,boost:p.seatIndex===5});
  await flush();const controls=GameEngine.prototype.computeLocalAndSeatInputs.call(engine,.016);
  assert.deepEqual(controls.farting,Array.from({length:6},(_,i)=>i>0&&i<n));
  host.broadcast({type:'snapshot',seatFarting:controls.farting});await flush();

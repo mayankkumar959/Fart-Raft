@@ -10,7 +10,7 @@ let schemaInitPromise: Promise<void> | null = null;
 
 // In-memory fallback so local development works immediately even before DATABASE_URL is added
 interface MemoryStore {
-  rooms: Map<string, { code: string; hostPlayerId: string; status: "lobby" | "playing" | "finished"; updatedAt: number; mutators: MutatorConfig; cosmetics: CosmeticsConfig }>;
+  rooms: Map<string, { code: string; hostPlayerId: string; status: "lobby" | "playing" | "finished"; matchEpoch: number; updatedAt: number; mutators: MutatorConfig; cosmetics: CosmeticsConfig }>;
   players: Map<string, RoomPlayer[]>;
   signals: SignalMessage[];
   nextSignalId: number;
@@ -118,6 +118,7 @@ export async function ensureSchema(): Promise<boolean> {
       await sql`
         DO $$ BEGIN
           PERFORM pg_advisory_xact_lock(hashtextextended('fart-raft-deluxe-additive-v1', 0));
+          ALTER TABLE rooms ADD COLUMN IF NOT EXISTS match_epoch INTEGER NOT NULL DEFAULT 0;
           ALTER TABLE rooms ADD COLUMN IF NOT EXISTS mutators JSONB;
           ALTER TABLE rooms ADD COLUMN IF NOT EXISTS cosmetics JSONB;
           ALTER TABLE leaderboard_runs ADD COLUMN IF NOT EXISTS rules_key VARCHAR(16) NOT NULL DEFAULT 'classic';
@@ -171,7 +172,7 @@ export async function createRoom(playerId: string, nickname: string, preferredSe
     if (attempt >= 12) throw new Error("Could not allocate a room code");
     code = generateRoomCode(levelId);
   }
-  mem.rooms.set(code, { code, hostPlayerId: playerId, status: "lobby", updatedAt: Date.now(), mutators, cosmetics });
+  mem.rooms.set(code, { code, hostPlayerId: playerId, status: "lobby", matchEpoch: 0, updatedAt: Date.now(), mutators, cosmetics });
   mem.players.set(code, [
     {
       playerId,
@@ -186,6 +187,7 @@ export async function createRoom(playerId: string, nickname: string, preferredSe
     code,
     hostPlayerId: playerId,
     status: "lobby",
+    matchEpoch: 0,
     players: mem.players.get(code)!,
     dbConnected: false, mutators, cosmetics
   };
@@ -198,7 +200,7 @@ export async function getRoom(code: string): Promise<RoomState | null> {
 
   if (isNeon && sql) {
     const rooms = await sql`
-      SELECT code, host_player_id, status, mutators, cosmetics FROM rooms WHERE code = ${cleanCode} LIMIT 1
+      SELECT code, host_player_id, status, match_epoch, mutators, cosmetics FROM rooms WHERE code = ${cleanCode} LIMIT 1
     `;
     if (rooms.length === 0) return null;
 
@@ -226,9 +228,12 @@ export async function getRoom(code: string): Promise<RoomState | null> {
     }));
 
     let status=(rooms[0].status as RoomState["status"])??"lobby";
+    let matchEpoch = Number(rooms[0].match_epoch ?? 0);
     let hostPlayerId = String(rooms[0].host_player_id);
     if(status==="playing"&&(removed.length>0||players.length<MIN_COOP_PLAYERS||!players.some(p=>p.playerId===hostPlayerId))){
-      await sql`UPDATE rooms SET status='lobby', updated_at=NOW() WHERE code=${cleanCode} AND status='playing'`; status="lobby";
+      const changed = await sql`UPDATE rooms SET status='lobby', match_epoch=match_epoch+1, updated_at=NOW() WHERE code=${cleanCode} AND status='playing' AND match_epoch=${matchEpoch} RETURNING match_epoch`;
+      if (changed.length) { matchEpoch = Number(changed[0].match_epoch); status="lobby"; }
+      else { return getRoom(cleanCode); }
     }
     if (players.length > 0 && !players.some((p) => p.playerId === hostPlayerId)) {
       hostPlayerId = players[0].playerId;
@@ -241,6 +246,7 @@ export async function getRoom(code: string): Promise<RoomState | null> {
       code: cleanCode,
       hostPlayerId,
       status,
+      matchEpoch,
       players,
       dbConnected: true, mutators: sanitizeMutators(rooms[0].mutators ?? CLASSIC_MUTATORS), cosmetics: sanitizeCosmetics(rooms[0].cosmetics)
     };
@@ -251,13 +257,14 @@ export async function getRoom(code: string): Promise<RoomState | null> {
   const now = Date.now();
   const before=mem.players.get(cleanCode)??[];
   const list=before.filter(p=>!p.lastSeen||now-new Date(p.lastSeen).getTime()<45000);
-  if(room.status==="playing"&&(list.length!==before.length||list.length<MIN_COOP_PLAYERS))room.status="lobby";
+  if(room.status==="playing"&&(list.length!==before.length||list.length<MIN_COOP_PLAYERS||!list.some(p=>p.playerId===room.hostPlayerId))){room.status="lobby";room.matchEpoch=(room.matchEpoch??0)+1;}
   if(list.length&&!list.some(p=>p.playerId===room.hostPlayerId)){room.hostPlayerId=list[0].playerId;for(const p of list)p.isHost=p.playerId===room.hostPlayerId;room.status="lobby";}
   mem.players.set(cleanCode, list);
   return {
     code: cleanCode,
     hostPlayerId: room.hostPlayerId,
     status: room.status,
+    matchEpoch: room.matchEpoch ?? 0,
     players: list,
     dbConnected: false, mutators: room.mutators ?? CLASSIC_MUTATORS, cosmetics: sanitizeCosmetics(room.cosmetics)
   };
@@ -384,15 +391,15 @@ export async function updateRoomAction(
       ]);
     } else if (action === "start_game" && room.hostPlayerId === playerId) {
       await sql.transaction([sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text,0))`,sql`
-        UPDATE rooms SET status = 'playing', updated_at = NOW()
+        UPDATE rooms SET status = 'playing', match_epoch=match_epoch+1, updated_at = NOW()
         WHERE code = ${cleanCode} AND host_player_id = ${playerId} AND status='lobby'
           AND (SELECT count(*) FROM room_players WHERE room_code = ${cleanCode}) >= ${MIN_COOP_PLAYERS}
       `]);
     } else if (action === "return_lobby" && room.hostPlayerId === playerId) {
-      await sql`UPDATE rooms SET status = 'lobby', updated_at = NOW() WHERE code = ${cleanCode}`;
+      await sql`UPDATE rooms SET status = 'lobby', match_epoch=match_epoch+1, updated_at = NOW() WHERE code = ${cleanCode} AND status='playing'`;
     } else if (action === "leave") {
       await sql.transaction([sql`SELECT pg_advisory_xact_lock(hashtextextended(${cleanCode}::text,0))`,
-        sql`UPDATE rooms SET status='lobby',updated_at=NOW() WHERE code=${cleanCode} AND status='playing' AND EXISTS(SELECT 1 FROM room_players WHERE room_code=${cleanCode} AND player_id=${playerId})`,
+        sql`UPDATE rooms SET status='lobby',match_epoch=match_epoch+1,updated_at=NOW() WHERE code=${cleanCode} AND status='playing' AND EXISTS(SELECT 1 FROM room_players WHERE room_code=${cleanCode} AND player_id=${playerId})`,
         sql`DELETE FROM webrtc_signals WHERE room_code = ${cleanCode} AND from_player_id = ${playerId} AND signal_type = 'voice'`,
         sql`DELETE FROM room_players WHERE room_code = ${cleanCode} AND player_id = ${playerId}`]);
     }
@@ -411,14 +418,14 @@ export async function updateRoomAction(
   }
   if (action === "start_game" && room.hostPlayerId === playerId && list.length >= MIN_COOP_PLAYERS) {
     const r = mem.rooms.get(cleanCode);
-    if (r) r.status = "playing";
+    if (r?.status === "lobby") { r.status = "playing"; r.matchEpoch=(r.matchEpoch??0)+1; }
   }
   if (action === "return_lobby" && room.hostPlayerId === playerId) {
     const r = mem.rooms.get(cleanCode);
-    if (r) r.status = "lobby";
+    if (r?.status === "playing") { r.status = "lobby"; r.matchEpoch=(r.matchEpoch??0)+1; }
   }
   if (action === "leave") {
-    const r=mem.rooms.get(cleanCode);if(me&&r?.status==="playing")r.status="lobby";
+    const r=mem.rooms.get(cleanCode);if(me&&r?.status==="playing"){r.status="lobby";r.matchEpoch=(r.matchEpoch??0)+1;}
     mem.players.set(cleanCode, list.filter((p) => p.playerId !== playerId));
   }
   return await getRoom(cleanCode);

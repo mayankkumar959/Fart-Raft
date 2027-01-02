@@ -4,18 +4,25 @@ import type { CalloutId } from "@/game/features/catalog";
 import type { RunAward, RunMedal } from "@/game/features/awards";
 import type { RoomPlayer, SignalMessage } from "./types";
 
-export interface PlayerInputPacket {
+export interface MatchStamp {
+  matchEpoch?: number;
+  runId?: number;
+}
+
+export interface PlayerInputPacket extends MatchStamp {
   type: "input";
   netSeq?: number;
   playerId: string;
   seatIndex: number;
   farting: boolean;
+  inputSession?: string;
+  pressCount?: number;
   boost?: boolean;
   braking: boolean;
   lean: number; // -1, 0, 1
 }
 
-export interface WorldSnapshotPacket {
+export interface WorldSnapshotPacket extends MatchStamp {
   type: "snapshot";
   netSeq?: number;
   x: number;
@@ -45,11 +52,13 @@ export interface WorldSnapshotPacket {
   seatPressure: number[];
   seatBoost?: Array<{ charge: number; cooldown: number; locked: boolean; active: boolean }>;
   finished: boolean;
+  hostPaused?: boolean;
 }
 
-export interface GameEventPacket {
+export interface GameEventPacket extends MatchStamp {
   type: "event";
-  event: "fart" | "pop" | "checkpoint" | "finish" | "reset" | "callout" | "chili" | "sync";
+  event: "fart" | "pop" | "checkpoint" | "finish" | "reset" | "callout" | "chili" | "sync" | "host_pause";
+  paused?: boolean;
   seatIndex?: number;
   variant?: number;
   fartStrength?: import("@/game/fartSamples").FartStrength;

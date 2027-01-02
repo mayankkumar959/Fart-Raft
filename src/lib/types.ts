@@ -91,6 +91,7 @@ export interface RoomState {
   code: string;
   hostPlayerId: string;
   status: "lobby" | "playing" | "finished";
+  matchEpoch: number;
   players: RoomPlayer[];
   dbConnected: boolean;
   mutators: MutatorConfig;

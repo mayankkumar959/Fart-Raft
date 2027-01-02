@@ -7,6 +7,7 @@ import { BEAR_SLOTS, type RoomState } from "@/lib/types";
 import { WebRTCManager, type GamePeerState } from "@/lib/webrtc";
 import { useLiveKitVoice } from "@/lib/use-livekit-voice";
 import type { GameEngine } from "@/game/GameEngine";
+import { shouldAcceptRoomUpdate } from "@/game/matchContinuity";
 import type { TouchDriveInput, GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from "@/game/types";
 import { courseIdForRoom, isCourseId, type CourseId } from "@/lib/courseIds";
 import { GameCanvas } from "@/components/GameCanvas";
@@ -102,6 +103,20 @@ export default function HomePage() {
 
   const engineRef = useRef<GameEngine | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
+  const [gameManager, setGameManager] = useState<{code:string;manager:WebRTCManager}|null>(null);
+  const roomRef = useRef<RoomState | null>(null);
+  function acceptRoom(next: RoomState, newRoom = false): boolean {
+    const previous = roomRef.current;
+    if (!newRoom && !shouldAcceptRoomUpdate(previous, next)) return false;
+    roomRef.current = next;
+    setRoom(next);
+    setGameMode("coop");
+    setInGame(next.status === "playing");
+    if (next.status !== "playing" || !previous || previous.matchEpoch !== next.matchEpoch) {
+      setFinishSummary(null); setSavedRun(false); runSubmittedRef.current = false;
+    }
+    return true;
+  }
   const runSubmittedRef = useRef<boolean>(false);
 
   // Initialize Player ID & check invite URL (?room=CODE)
@@ -153,10 +168,12 @@ export default function HomePage() {
     mgr.onPeerStateChange = setGamePeers;
     mgr.start();
     webrtcRef.current = mgr;
+    setGameManager({code:roomCode, manager:mgr});
 
     return () => {
       mgr.dispose();
-      webrtcRef.current = null;
+      if (webrtcRef.current === mgr) webrtcRef.current = null;
+      setGameManager(previous => previous?.manager === mgr ? null : previous);
       setGamePeers({});
     };
   }, [roomCode, playerId]);
@@ -188,16 +205,8 @@ export default function HomePage() {
         });
         if (!res.ok) return;
         const { room: nextRoom } = await res.json() as { room: RoomState };
-        if (disposed) return;
-        setRoom(nextRoom);
-        const playing = nextRoom.status === "playing";
-        setGameMode("coop");
-        setInGame(playing);
-        if (!playing) {
-          setFinishSummary(null);
-          setSavedRun(false);
-          runSubmittedRef.current = false;
-        }
+        if (disposed || roomRef.current?.code !== roomCode || !nextRoom) return;
+        acceptRoom(nextRoom);
       } catch {
         // Retry on the next heartbeat.
       } finally {
@@ -213,6 +222,7 @@ export default function HomePage() {
   const handlePlaySolo = () => {
     if (!nickname.trim()) { setError("Enter your name first."); return; }
     setError(null);
+    roomRef.current = null;
     setRoom(null);
     setGameMode("solo");
     setFinishSummary(null);
@@ -240,7 +250,7 @@ export default function HomePage() {
       if (!res.ok || !data.room) {
         setError(data.error || "Could not create room");
       } else {
-        setRoom(data.room);
+        acceptRoom(data.room, true);
         window.history.replaceState({}, "", `/?room=${data.room.code}`);
       }
     } catch {
@@ -268,12 +278,22 @@ export default function HomePage() {
       if (!res.ok || !data.room) {
         setError(data.error || "Room not found");
       } else {
-        setRoom(data.room);
-        window.history.replaceState({}, "", `/?room=${data.room.code}`);
-        if (data.room.status === "playing") {
-          setGameMode("coop");
-          setInGame(true);
+        let next: RoomState = data.room;
+        // A refreshed host has lost its authoritative simulation. Never launch
+        // a fresh raft into an existing race; return the intact crew to lobby.
+        if (next.status === "playing" && next.hostPlayerId === pid) {
+          const restart = await fetch(`/api/rooms/${encodeURIComponent(next.code)}`, {
+            method:"PATCH", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({playerId:pid,action:"return_lobby"})
+          });
+          if (!restart.ok) throw new Error("Host recovery failed");
+          const recovered = await restart.json();
+          if (!recovered.room || recovered.room.status === "playing") throw new Error("Host recovery failed");
+          next = recovered.room;
+          setError("Host reconnected. Your crew is still here; launch a fresh race.");
         }
+        acceptRoom(next, true);
+        window.history.replaceState({}, "", `/?room=${next.code}`);
       }
     } catch {
       setError("Network error while joining room");
@@ -287,13 +307,16 @@ export default function HomePage() {
     seatIndex?: number
   ) => {
     if (!room) return;
+    const actionCode = room.code;
     try {
       const res = await fetch(`/api/rooms/${encodeURIComponent(room.code)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ playerId, action, seatIndex })
       });
+      if (roomRef.current?.code !== actionCode) return;
       if (action === "leave") {
+        roomRef.current = null;
         setRoom(null);
         setInviteRoomCode("");
         setInGame(false);
@@ -308,15 +331,8 @@ export default function HomePage() {
       if (res.ok) {
         const data = await res.json();
         if (data.room) {
-          setRoom(data.room);
-          if (action === "return_lobby") setInGame(false);
-          if (action === "start_game") {
-            setGameMode("coop");
-            setFinishSummary(null);
-            setSavedRun(false);
-            runSubmittedRef.current = false;
-            setInGame(true);
-          }
+          acceptRoom(data.room);
+          if (action === "start_game") setError(null);
         }
       }
     } catch {
@@ -399,7 +415,8 @@ export default function HomePage() {
           isHost={isHost}
           roomPlayers={room?.players ?? []}
           soloScheme={soloScheme}
-          webrtc={webrtcRef.current}
+          matchEpoch={room?.matchEpoch ?? 0}
+          webrtc={gameManager?.code === roomCode ? gameManager.manager : null}
           engineRef={engineRef}
           sfxMuted={sfxMuted}
           onExitToLobby={handleBackToLobby}

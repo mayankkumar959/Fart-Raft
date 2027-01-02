@@ -32,6 +32,7 @@ import {
 } from "./levels/upgrades/optionalUpgrades";
 import { ParticleSystem } from "./ParticleSystem";
 import { AdaptiveGraphics, FixedStepClock, GRAPHICS, renderPixelRatio, SnapshotMotion } from "./smoothPlay";
+import { mergeRemotePress, remotePressActive, hostSyncPaused, validRunId, type RemotePress } from "./matchContinuity";
 import { buildRaftRig, type RaftRig } from "./RaftBuilder";
 import { SoundEngine } from "./SoundEngine";
 import { fartStrengthForSpeed, isFartStrength, type FartStrength } from "./fartSamples";
@@ -49,14 +50,6 @@ import {
 import { isCourseId, type CourseId } from "@/lib/courseIds";
 import { NEUTRAL_TOUCH_INPUT, type GameHudState, type GameMode, type RunFinishSummary, type SeatDisplayState, type SoloControlScheme, type TouchDriveInput } from "./types";
 
-interface RemoteSeatInput {
-  farting: boolean;
-  boost: boolean;
-  braking: boolean;
-  lean: number;
-  updatedAt: number;
-}
-
 const SPICY_FLAME_COLORS = [0xff4500, 0xff7b00, 0xffd000, 0xe11d48] as const;
 
 export interface GameEngineConfig {
@@ -64,6 +57,7 @@ export interface GameEngineConfig {
   levelId?: string;
   layout?: CourseLayout;
   mode: GameMode;
+  matchEpoch?: number;
   mutators?: Partial<MutatorConfig>;
   cosmetics?: CosmeticsConfig;
   topGhostPath?: GhostSample[] | null;
@@ -158,7 +152,7 @@ export class GameEngine {
   private seatBrakeSeconds: number[];
   private seatBlameScore: number[];
   private seatSyncTriggers: number[];
-  private remoteInputs: Map<number, RemoteSeatInput> = new Map();
+  private remoteInputs: Map<number, RemotePress> = new Map();
 
   // Ghost Recording
   private recordedGhost: GhostSample[] = [];
@@ -186,6 +180,14 @@ export class GameEngine {
   private readonly fixedClock = new FixedStepClock();
   private readonly remoteMotion = new SnapshotMotion();
   private readonly graphics = new AdaptiveGraphics(this.touchScreen);
+  private readonly matchEpoch: number;
+  private runId = 0;
+  private inputSession = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  private pressCount = 0;
+  private lastHostSnapshotAt = -Infinity;
+  private hostSuspended = false;
+  private hostPauseSignaled = false;
+  private guestPaused = true;
   private lastGuestInputMs = -Infinity;
   private lastGuestFart: boolean | null = null;
   private lastSnapshotPopCount = -1;
@@ -205,6 +207,8 @@ export class GameEngine {
   constructor(cfg: GameEngineConfig) {
     this.container = cfg.container;
     this.mode = cfg.mode;
+    this.matchEpoch = cfg.matchEpoch ?? 0;
+    this.runId = cfg.mode === "solo" || cfg.isHost ? 1 : 0;
     this.seatCount = this.mode === "solo" ? SOLO_SEATS : MAX_COOP_PLAYERS;
     this.seatFarting = Array<boolean>(this.seatCount).fill(false);
     this.prevSeatFarting = Array<boolean>(this.seatCount).fill(false);
@@ -389,6 +393,37 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
+  private broadcastMatch(packet: WorldSnapshotPacket | GameEventPacket): void {
+    this.webrtc?.broadcast({ ...packet, matchEpoch: this.matchEpoch, runId: this.runId });
+  }
+
+  public setNetworkManager(manager: WebRTCManager | null): void {
+    if (this.webrtc === manager) return;
+    this.webrtc = manager;
+    this.lastNetworkMs = -Infinity;
+    this.lastGuestInputMs = -Infinity;
+    if (manager && !this.isHost) this.flushGuestInput(true);
+  }
+
+  private setGuestPaused(paused: boolean): void {
+    if (this.guestPaused === paused) return;
+    this.guestPaused = paused;
+    this.clearInputs();
+  }
+
+  private setHostSuspended(paused: boolean): void {
+    if (this.mode !== "coop" || !this.isHost || this.hostSuspended === paused) return;
+    this.hostSuspended = paused;
+    // Retain acknowledged press counters, but do not replay held thrust on resume.
+    for (const [seat, press] of this.remoteInputs) {
+      this.remoteInputs.set(seat, {...press, farting:false, pulseUntil:0, updatedAt:0});
+    }
+    this.seatFarting.fill(false);
+    this.clearInputs();
+    this.broadcastMatch({type:"event",event:"host_pause",paused});
+    this.lastNetworkMs = -Infinity;
+  }
+
   public setTopGhostPath(path: GhostSample[] | null): void {
     this.ghostRaft.setPath(path);
   }
@@ -401,7 +436,7 @@ export class GameEngine {
     this.raftRig.showCallout(seat, opt.bubbleText, opt.bgHex, 2.2);
     this.sound.playCallout(calloutId);
     if (this.mode === "coop") {
-      this.webrtc?.broadcast({
+      this.broadcastMatch({
         type: "event",
         event: "callout",
         seatIndex: seat,
@@ -452,6 +487,7 @@ export class GameEngine {
 
   private handleVisibility = (): void => {
     if (document.hidden) this.clearInputs();
+    this.setHostSuspended(document.hidden);
     this.lastFrameMs = performance.now();
     this.fixedClock.reset();
     this.graphics.resetWindow();
@@ -506,6 +542,10 @@ export class GameEngine {
   }
 
   public setTouchControls(input: TouchDriveInput): void {
+    if (this.mode === "coop" && !this.isHost && this.guestPaused) {
+      this.touchAction = NEUTRAL_TOUCH_INPUT;
+      return;
+    }
     this.touchAction = input;
     if (input.thrust || input.boost || input.brake || input.horizontal || input.vertical || input.turn) this.sound.unlock();
     if (this.mode === "coop" && !this.isHost) {
@@ -515,19 +555,14 @@ export class GameEngine {
 
   public handleIncomingPacket(fromPlayerId: string, packet: NetPacket): void {
     const sender = this.roomPlayers.find((player) => player.playerId === fromPlayerId);
-    if (!sender || !packet) return;
+    if (!sender || !packet || packet.matchEpoch !== this.matchEpoch || !validRunId(packet.runId)) return;
     if (packet.type === "input") {
-      if (this.isHost && isRaftSeat(packet.seatIndex) && sender.seatIndex === packet.seatIndex &&
+      if (this.isHost && packet.runId === this.runId && isRaftSeat(packet.seatIndex) && sender.seatIndex === packet.seatIndex &&
           typeof packet.farting === "boolean" && typeof packet.braking === "boolean" &&
           (packet.boost === undefined || typeof packet.boost === "boolean") &&
           (packet.lean === -1 || packet.lean === 0 || packet.lean === 1)) {
-        this.remoteInputs.set(packet.seatIndex, {
-          farting: packet.farting,
-          boost: false,
-          braking: false,
-          lean: 0,
-          updatedAt: performance.now()
-        });
+        const received = mergeRemotePress(this.remoteInputs.get(packet.seatIndex), packet, performance.now(), this.hostSuspended);
+        if (received) this.remoteInputs.set(packet.seatIndex, received);
       }
     } else if (packet.type === "snapshot") {
       if (
@@ -540,6 +575,12 @@ export class GameEngine {
         this.applyRemoteSnapshot(packet);
       }
     } else if (packet.type === "event") {
+      // Only the authoritative host can advance a guest's run generation.
+      if (!this.isHost && sender.isHost && packet.event === "reset" && packet.runId > this.runId) {
+        this.beginRemoteRun(packet.runId);
+        return;
+      }
+      if (packet.runId !== this.runId) return;
       // Allow any room member to display a quick callout bubble above their own bear
       if (packet.event === "callout" && packet.calloutId && sender.seatIndex === packet.seatIndex) {
         const opt = CALLOUT_OPTIONS.find((c) => c.id === packet.calloutId);
@@ -550,13 +591,45 @@ export class GameEngine {
         return;
       }
       if (!this.isHost && sender.isHost) {
-        this.applyRemoteEvent(packet);
+        if (packet.event === "host_pause" && typeof packet.paused === "boolean") {
+          this.hostPauseSignaled = packet.paused;
+          if (packet.paused) this.setGuestPaused(true);
+          return;
+        }
+        // Finish details arrive in every authoritative finished snapshot; do
+        // not let a delayed finish/reset event overwrite a new run.
+        if (packet.event !== "finish" && packet.event !== "reset") this.applyRemoteEvent(packet);
       }
     }
   }
 
+  private beginRemoteRun(runId: number): void {
+    this.runId = runId;
+    this.finished = false;
+    this.runActive = false;
+    this.remoteMotion.clear();
+    this.guestHasPose = false;
+    this.hostPauseSignaled = false;
+    this.lastHostSnapshotAt = -Infinity;
+    this.guestPaused = true;
+    this.pressCount = 0;
+    this.lastGuestFart = null;
+    this.lastGuestInputMs = -Infinity;
+    this.clearInputs();
+    this.syncComboCount = 0; this.chilisGrabbed = 0; this.spicyTimer = 0;
+    this.trackRig.setCheckpointActivated(0);
+    this.chiliManager.resetAll();
+    this.rivalRaft.reset();
+    this.onRunReset();
+    this.showBanner("RUN RESTARTED!", "info", 1.8);
+  }
+
   private applyRemoteSnapshot(s: WorldSnapshotPacket): void {
-    if (![s.worldTime, s.x, s.z, s.vx, s.vz, s.elapsedMs, s.popTimer, s.popsCount].every(Number.isFinite)) return;
+    if (s.matchEpoch !== this.matchEpoch || !validRunId(s.runId) || s.runId < this.runId ||
+        ![s.worldTime, s.x, s.z, s.vx, s.vz, s.elapsedMs, s.popTimer, s.popsCount].every(Number.isFinite)) return;
+    if (s.runId > this.runId) this.beginRemoteRun(s.runId);
+    this.lastHostSnapshotAt = performance.now();
+    this.hostPauseSignaled = s.hostPaused === true;
     const popping = s.popTimer > 0;
     const discontinuity = !this.guestHasPose || s.popsCount !== this.lastSnapshotPopCount ||
       popping !== this.lastSnapshotPopping || s.elapsedMs + 500 < this.lastSnapshotElapsed;
@@ -565,6 +638,7 @@ export class GameEngine {
       rivalX: s.rivalX, rivalZ: s.rivalZ, rivalAngle: s.rivalAngle
     }, performance.now(), discontinuity);
     this.guestHasPose = true;
+    this.setGuestPaused(this.hostPauseSignaled);
     this.lastSnapshotPopCount = s.popsCount;
     this.lastSnapshotPopping = popping;
     this.lastSnapshotElapsed = s.elapsedMs;
@@ -601,14 +675,8 @@ export class GameEngine {
       typeof b.active === "boolean" && typeof b.locked === "boolean")) {
       this.seatBoost = s.seatBoost.map(b => ({ ...b }));
     }
-    const restarted = this.finished && !s.finished && s.elapsedMs < 500 && s.checkpointIndex === 0;
-    if (restarted) {
-      this.chiliManager.resetAll();
-      this.syncComboCount = 0; this.chilisGrabbed = 0;
-      this.onRunReset();
-    }
-    if (s.finished && !this.finished) { this.applyRemoteEvent({type:"event",event:"finish",timeMs:s.elapsedMs,medal:s.medal,awards:s.awards}); }
-    this.finished = s.finished || (this.finished && !restarted);
+    if (s.finished && !this.finished) this.applyRemoteEvent({type:"event",event:"finish",timeMs:s.elapsedMs,medal:s.medal,awards:s.awards});
+    this.finished = s.finished;
     this.raftRig.root.visible = this.popTimer <= 0;
     this.trackRig.setCheckpointActivated(this.checkpointIndex);
   }
@@ -664,21 +732,16 @@ export class GameEngine {
         syncCombos: this.syncComboCount,
         chilisGrabbed: this.chilisGrabbed
       });
-    } else if (ev.event === "reset") {
-      this.finished = false;
-      this.remoteMotion.clear();
-      this.guestHasPose = false;
-      this.syncComboCount = 0; this.chilisGrabbed = 0; this.spicyTimer = 0;
-      this.trackRig.setCheckpointActivated(0);
-      this.chiliManager.resetAll();
-      this.rivalRaft.reset();
-      this.onRunReset();
-      this.showBanner("RUN RESTARTED!", "info", 1.8);
     }
   }
 
   public resetFullRun(): void {
     if (this.mode === "coop" && !this.isHost) return;
+    if (this.mode === "coop") {
+      this.runId++;
+      this.remoteInputs.clear();
+      this.clearInputs();
+    }
     this.onRunReset();
     this.elapsedMs = 0;
     this.runActive = false;
@@ -712,7 +775,7 @@ export class GameEngine {
     this.respawnAtCheckpoint(0, false);
     this.showBanner("CROSS START TO BEGIN!", "info", 2.5);
     if (this.mode === "coop" && this.isHost) {
-      this.webrtc?.broadcast({ type: "event", event: "reset" });
+      this.broadcastMatch({ type: "event", event: "reset" });
     }
   }
 
@@ -777,7 +840,7 @@ export class GameEngine {
     );
 
     if (this.mode === "coop" && this.isHost) {
-      this.webrtc?.broadcast({ type: "event", event: "pop", x: this.rx, z: this.rz });
+      this.broadcastMatch({ type: "event", event: "pop", x: this.rx, z: this.rz });
     }
   }
 
@@ -849,17 +912,19 @@ export class GameEngine {
   }
 
   private flushGuestInput(force = false): void {
-    if (this.mode !== "coop" || this.isHost) return;
+    if (this.mode !== "coop" || this.isHost || !this.guestHasPose || !validRunId(this.runId)) return;
     const host = this.roomPlayers.find((player) => player.isHost);
     if (!host) return;
-    const farting = this.readCoopInput().thrust;
+    const farting = !this.guestPaused && this.readCoopInput().thrust;
     const now = performance.now();
+    if (farting && this.lastGuestFart !== true) this.pressCount++;
     if (!force && farting === this.lastGuestFart && now - this.lastGuestInputMs < 50) return;
     this.lastGuestFart = farting;
     this.lastGuestInputMs = now;
     const packet: PlayerInputPacket = {
       type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex,
-      farting, braking: false, lean: 0, boost: false
+      farting, braking: false, lean: 0, boost: false,
+      matchEpoch:this.matchEpoch, runId:this.runId, inputSession:this.inputSession, pressCount:this.pressCount
     };
     this.webrtc?.sendTo(host.playerId, packet);
   }
@@ -953,8 +1018,7 @@ export class GameEngine {
       if (!this.roomPlayers.some(p=>p.seatIndex===s)) continue;
       if (s === this.localSeatIndex) farting[s] = localFart;
       else {
-        const remote = this.remoteInputs.get(s);
-        if (remote && now - remote.updatedAt < 1200) farting[s] = remote.farting;
+        farting[s] = remotePressActive(this.remoteInputs.get(s), now);
       }
     }
     return { farting, braking, leans, boosts };
@@ -1055,7 +1119,7 @@ export class GameEngine {
           const fartStrength = fartStrengthForSpeed(Math.hypot(this.vx, this.vz), boosts[s]);
           const variant = this.triggerBearFartVisuals(s, undefined, fartStrength);
           if (this.mode === "coop" && this.isHost) {
-            this.webrtc?.broadcast({ type: "event", event: "fart", seatIndex: s, variant, fartStrength });
+            this.broadcastMatch({ type: "event", event: "fart", seatIndex: s, variant, fartStrength });
           }
         }
       } else {
@@ -1080,7 +1144,7 @@ export class GameEngine {
         this.cameraShake = Math.max(this.cameraShake, 0.26);
         this.showBanner(`SYNC BOOST x${this.syncComboCount}!`, "countdown", 1.4);
         if (this.isHost) {
-          this.webrtc?.broadcast({
+          this.broadcastMatch({
             type: "event",
             event: "sync",
             comboCount: this.syncComboCount,
@@ -1155,7 +1219,7 @@ export class GameEngine {
       this.cameraShake = Math.max(this.cameraShake, 0.24);
       this.showBanner("SPICY TURBO FART! 3.6s!", "countdown", 1.8);
       if (this.mode === "coop" && this.isHost) {
-        this.webrtc?.broadcast({
+        this.broadcastMatch({
           type: "event",
           event: "chili",
           chiliId: grabbedChili,
@@ -1175,75 +1239,6 @@ export class GameEngine {
     // Track Localization & Collision Checks
     const loc = findNearestTrackSample(this.layout.samples, this.rx, this.rz, this.nearestSampleIdx);
     this.nearestSampleIdx = loc.sample.index;
-
-    // Start Timer when crossing START archway
-    if (!this.runActive && !this.finished && loc.sample.index >= this.layout.startLineIndex) {
-      this.runActive = true;
-      this.recordedGhost = [{ t: 0, x: Math.round(this.rx * 100) / 100, z: Math.round(this.rz * 100) / 100, a: Math.round(this.raftAngle * 100) / 100 }];
-      this.sound.playCountdown(true);
-      this.showBanner("GO! TOOT TO THE FINISH!", "countdown", 1.8);
-    }
-
-    // Checkpoints progression
-    for (let i = this.checkpointIndex + 1; i < this.layout.checkpoints.length; i++) {
-      const cp = this.layout.checkpoints[i];
-      if (loc.sample.index >= cp.sampleIndex) {
-        this.checkpointIndex = i;
-        this.trackRig.setCheckpointActivated(i);
-        this.sound.playCheckpoint();
-        this.showBanner(`CHECKPOINT ${i}/${this.layout.checkpoints.length - 1}: ${cp.label}`, "success", 2.3);
-        if (this.mode === "coop" && this.isHost) {
-          this.webrtc?.broadcast({ type: "event", event: "checkpoint", checkpointIndex: i });
-        }
-      }
-    }
-
-    // Finish Line check
-    if (!this.finished && this.runActive && this.checkpointIndex === this.layout.checkpoints.length - 1 && loc.sample.index >= this.layout.finishLineIndex) {
-      this.finished = true;
-      this.runActive = false;
-      this.sound.playVictoryFanfare();
-      this.particles.spawnVictoryConfetti(this.rx, this.rz);
-      this.showBanner("FINISH! SQUAD VICTORY!", "success", 5.0);
-
-      const finalTimeMs = Math.round(this.elapsedMs);
-      const medal = computeRunMedal(this.levelId, finalTimeMs, this.popsCount);
-      const awards = computeComedyAwards(this.buildTelemetry(), this.popsCount, this.syncComboCount, this.chilisGrabbed);
-      this.finishDetails = {medal, awards};
-      const finalT = Math.round(finalTimeMs/10)/100;
-      if (this.recordedGhost.at(-1)?.t === finalT) this.recordedGhost.pop();
-      this.recordedGhost.push({
-        t: Math.round((finalTimeMs / 1000) * 100) / 100,
-        x: Math.round(this.rx * 100) / 100,
-        z: Math.round(this.rz * 100) / 100,
-        a: Math.round(this.raftAngle * 100) / 100
-      });
-
-      if (this.mode === "coop" && this.isHost) {
-        this.webrtc?.broadcast({
-          type: "event",
-          event: "finish",
-          timeMs: finalTimeMs,
-          medal,
-          awards
-        });
-      }
-      this.onRunFinished({
-        levelId: this.levelId,
-        courseName: this.courseName,
-        timeMs: finalTimeMs,
-        popsCount: this.popsCount,
-        mode: this.mode,
-        mutators: this.mutators,
-        teamNames: this.getActiveTeamNames(),
-        playerCount: this.mode === "solo" ? 1 : Math.max(1, this.roomPlayers.length),
-        medal,
-        awards,
-        syncCombos: this.syncComboCount,
-        chilisGrabbed: this.chilisGrabbed,
-        ghostPath: this.recordedGhost
-      });
-    }
 
     // 1. Canal Wall / Spiked Border Collision
     const safeWallLimit = loc.sample.halfWidth - (loc.sample.hasSpikes ? SPIKE_BORDER_INSET + 0.12 : 0.2);
@@ -1335,6 +1330,85 @@ export class GameEngine {
         this.triggerPop("SPIKED MINE");
         return;
       }
+    }
+    // First resolve all hazards and wall/boulder corrections. A lethal hit on
+    // a checkpoint cannot advance the spawn or record a finish.
+    const progressLoc = findNearestTrackSample(this.layout.samples, this.rx, this.rz, this.nearestSampleIdx);
+    this.nearestSampleIdx = progressLoc.sample.index;
+    // A non-lethal boulder correction can itself push the raft onto a spiked
+    // wall. Resolve that final pose before granting a checkpoint.
+    if (progressLoc.sample.hasSpikes && Math.abs(progressLoc.lateral) + RAFT_RADIUS >
+      progressLoc.sample.halfWidth - SPIKE_BORDER_INSET - .12) {
+      this.triggerPop("SPIKED WALL");
+      return;
+    }
+    // Start Timer when crossing START archway
+    if (!this.runActive && !this.finished && progressLoc.sample.index >= this.layout.startLineIndex) {
+      this.runActive = true;
+      this.recordedGhost = [{ t: 0, x: Math.round(this.rx * 100) / 100, z: Math.round(this.rz * 100) / 100, a: Math.round(this.raftAngle * 100) / 100 }];
+      this.sound.playCountdown(true);
+      this.showBanner("GO! TOOT TO THE FINISH!", "countdown", 1.8);
+    }
+
+    // Checkpoints progression
+    for (let i = this.checkpointIndex + 1; i < this.layout.checkpoints.length; i++) {
+      const cp = this.layout.checkpoints[i];
+      if (progressLoc.sample.index >= cp.sampleIndex) {
+        this.checkpointIndex = i;
+        this.trackRig.setCheckpointActivated(i);
+        this.sound.playCheckpoint();
+        this.showBanner(`CHECKPOINT ${i}/${this.layout.checkpoints.length - 1}: ${cp.label}`, "success", 2.3);
+        if (this.mode === "coop" && this.isHost) {
+          this.broadcastMatch({ type: "event", event: "checkpoint", checkpointIndex: i });
+        }
+      }
+    }
+
+    // Finish Line check
+    if (!this.finished && this.runActive && this.checkpointIndex === this.layout.checkpoints.length - 1 && progressLoc.sample.index >= this.layout.finishLineIndex) {
+      this.finished = true;
+      this.runActive = false;
+      this.sound.playVictoryFanfare();
+      this.particles.spawnVictoryConfetti(this.rx, this.rz);
+      this.showBanner("FINISH! SQUAD VICTORY!", "success", 5.0);
+
+      const finalTimeMs = Math.round(this.elapsedMs);
+      const medal = computeRunMedal(this.levelId, finalTimeMs, this.popsCount);
+      const awards = computeComedyAwards(this.buildTelemetry(), this.popsCount, this.syncComboCount, this.chilisGrabbed);
+      this.finishDetails = {medal, awards};
+      const finalT = Math.round(finalTimeMs/10)/100;
+      if (this.recordedGhost.at(-1)?.t === finalT) this.recordedGhost.pop();
+      this.recordedGhost.push({
+        t: Math.round((finalTimeMs / 1000) * 100) / 100,
+        x: Math.round(this.rx * 100) / 100,
+        z: Math.round(this.rz * 100) / 100,
+        a: Math.round(this.raftAngle * 100) / 100
+      });
+
+      if (this.mode === "coop" && this.isHost) {
+        this.broadcastMatch({
+          type: "event",
+          event: "finish",
+          timeMs: finalTimeMs,
+          medal,
+          awards
+        });
+      }
+      this.onRunFinished({
+        levelId: this.levelId,
+        courseName: this.courseName,
+        timeMs: finalTimeMs,
+        popsCount: this.popsCount,
+        mode: this.mode,
+        mutators: this.mutators,
+        teamNames: this.getActiveTeamNames(),
+        playerCount: this.mode === "solo" ? 1 : Math.max(1, this.roomPlayers.length),
+        medal,
+        awards,
+        syncCombos: this.syncComboCount,
+        chilisGrabbed: this.chilisGrabbed,
+        ghostPath: this.recordedGhost
+      });
     }
   }
 
@@ -1443,7 +1517,8 @@ export class GameEngine {
       bannerTone: this.bannerTone,
       seats,
       fps: this.graphics.fps,
-      graphicsQuality: this.graphics.quality
+      graphicsQuality: this.graphics.quality,
+      hostPaused: this.mode === "coop" && !this.isHost && this.guestPaused
     });
   }
 
@@ -1490,13 +1565,14 @@ export class GameEngine {
             seatBraking: [...this.seatBraking],
             seatPressure: [...this.seatPressure],
             seatBoost: this.seatBoost.map(b => ({ ...b })),
-            finished: this.finished
+            finished: this.finished, hostPaused: this.hostSuspended
           };
-          this.webrtc?.broadcast(snap);
+          this.broadcastMatch(snap);
         }
       }
     } else {
-      const motion = this.remoteMotion.advance(dt, nowMs);
+      this.setGuestPaused(hostSyncPaused(this.lastHostSnapshotAt, nowMs, this.hostPauseSignaled));
+      const motion = this.guestPaused ? null : this.remoteMotion.advance(dt, nowMs);
       if (motion) {
         this.rx = motion.x; this.rz = motion.z; this.vx = motion.vx; this.vz = motion.vz;
         this.worldTime = motion.t;
@@ -1504,9 +1580,9 @@ export class GameEngine {
           this.rivalRaft.applyRemote(motion.rivalX, motion.rivalZ, motion.rivalAngle);
         }
       }
-      if (this.spicyTimer > 0) this.spicyTimer = Math.max(0, this.spicyTimer - dt);
+      if (!this.guestPaused && this.spicyTimer > 0) this.spicyTimer = Math.max(0, this.spicyTimer - dt);
       this.computeLocalAndSeatInputs(dt);
-      this.chiliManager.update(this.worldTime, dt, this.rx, this.rz, false);
+      this.chiliManager.update(this.worldTime, this.guestPaused ? 0 : dt, this.rx, this.rz, false);
       if (this.bannerTimer > 0) {
         this.bannerTimer -= dt;
         if (this.bannerTimer <= 0) this.bannerText = null;

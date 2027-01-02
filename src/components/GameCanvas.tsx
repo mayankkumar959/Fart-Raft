@@ -10,6 +10,7 @@ import type { GameHudState, GameMode, RunFinishSummary, SoloControlScheme } from
 
 interface GameCanvasProps {
   mode: GameMode;
+  matchEpoch: number;
   levelId: import("@/lib/courseIds").CourseId;
   mutators: MutatorConfig; cosmetics: CosmeticsConfig; topGhostPath: GhostSample[] | null;
   localPlayerId: string;
@@ -28,7 +29,7 @@ interface GameCanvasProps {
 }
 
 export function GameCanvas({
-  mode,
+  mode, matchEpoch,
   levelId, mutators, cosmetics, topGhostPath,
   localPlayerId,
   localNickname,
@@ -47,6 +48,7 @@ export function GameCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [graphicsError, setGraphicsError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [mustReturnLobby, setMustReturnLobby] = useState(false);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -56,7 +58,7 @@ export function GameCanvas({
     try {
       engine = new GameEngine({
         container: el,
-        mode,
+        mode, matchEpoch,
         levelId, mutators, cosmetics, topGhostPath,
         localPlayerId,
         localNickname,
@@ -88,6 +90,12 @@ export function GameCanvas({
     function onContextLost(event: Event) {
       event.preventDefault();
       stop();
+      if (mode === "coop" && isHost) {
+        // Losing the host engine loses authoritative state. Return the crew to
+        // lobby instead of letting Retry start a different world in this run.
+        setMustReturnLobby(true);
+        onExitToLobby();
+      }
       setGraphicsError("The browser paused 3D graphics.");
     }
     canvas?.addEventListener("webglcontextlost", onContextLost);
@@ -95,9 +103,10 @@ export function GameCanvas({
     return stop;
     // Intentionally mount engine once per active match session or explicit graphics retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, levelId, localPlayerId, attempt]);
+  }, [mode, levelId, localPlayerId, matchEpoch, attempt]);
 
   useEffect(() => { engineRef.current?.setTopGhostPath(topGhostPath); }, [topGhostPath, attempt, engineRef]);
+  useEffect(() => { engineRef.current?.setNetworkManager(webrtc); }, [webrtc, attempt, engineRef]);
 
   useEffect(() => {
     engineRef.current?.sound.setMuted(sfxMuted);
@@ -119,10 +128,10 @@ export function GameCanvas({
           <div className="w-full max-w-sm rounded-2xl bg-slate-900 p-5 text-white" role="alert">
             <p className="text-lg font-bold">{graphicsError}</p>
             <div className="mt-4 flex flex-wrap gap-2">
-              <button type="button" className="min-h-11 rounded-xl bg-lime-300 px-4 font-bold text-slate-950"
+              {!mustReturnLobby && <button type="button" className="min-h-11 rounded-xl bg-lime-300 px-4 font-bold text-slate-950"
                 onClick={() => { setGraphicsError(null); setAttempt((previous) => previous + 1); }}>
                 Retry graphics
-              </button>
+              </button>}
               <button type="button" className="min-h-11 rounded-xl border border-white/40 px-4 font-bold" onClick={onExitToLobby}>
                 Back to lobby
               </button>

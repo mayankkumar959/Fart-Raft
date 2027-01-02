@@ -120,7 +120,7 @@ const makeHost=(levelId='original', mutators=CLASSIC_MUTATORS)=>{
  mode:'solo',isHost:true,levelId,roomPlayers:[],checkpointIndex:0,nearestSampleIdx:0,popsCount:0,rippleAccum:0,
  sound,particles:{spawnRipple:noop,spawnVictoryConfetti:noop},trackRig:{setCheckpointActivated:i=>events.push(i)},
  computeLocalAndSeatInputs:()=>({farting:[false,false,false,false],braking:[false,false,false,false],leans:[0,0,0,0],boosts:[false,false,false,false]}),
- showBanner:noop,triggerBearFartVisuals:noop,triggerPop:r=>pops.push(r),
+ showBanner:noop,triggerBearFartVisuals:noop,broadcastMatch:noop,triggerPop:r=>pops.push(r),
  getActiveTeamNames:()=>['QA'],onRunFinished:r=>results.push(r)
  };
  return {h,pops,events,results,layout,step:()=>GameEngine.prototype.stepHostSimulation.call(h,.001)};
@@ -260,4 +260,34 @@ test('actual Three raft positions are evenly spaced for sparse selected bear IDs
    for(const d of expected){const b=raft.bears[d.seatIndex];assert(Math.abs(b.group.position.x-d.outwardX*1.62)<1e-8);assert(Math.abs(b.group.position.z-d.outwardZ*1.62)<1e-8);}
   }
  }finally{globalThis.document=old;}
+});
+
+test('spiked wall hits at checkpoints cannot award progress, in all normal and reverse courses',()=>{
+ let tested=0;
+ for(const id of ['original',...ALL_NEW_LEVELS.map(l=>l.levelId)])for(const reverseCourse of [false,true]){
+  const {h,layout,pops,step}=makeHost(id,{...CLASSIC_MUTATORS,reverseCourse});
+  for(const cp of layout.checkpoints.slice(1)){
+   const sample=layout.samples[cp.sampleIndex];
+   if(!sample.hasSpikes)continue;
+   const {h:state,pops:collisions,step:tick}=makeHost(id,{...CLASSIC_MUTATORS,reverseCourse});
+   let hit=null;
+   for(const side of [-1,1])for(let offset=.05;offset<1.8&&hit===null;offset+=.1){
+    const d=side*(sample.halfWidth-SPIKE_BORDER_INSET-.12-RAFT_RADIUS+offset);
+    const x=sample.x+d*sample.nx,z=sample.z+d*sample.nz;
+    const loc=nearest(layout.samples,x,z);
+    if(loc.index>=cp.sampleIndex&&loc.index<=cp.sampleIndex+5&&loc.hasSpikes){
+      const lateral=(x-loc.x)*loc.nx+(z-loc.z)*loc.nz;
+      if(Math.abs(lateral)+RAFT_RADIUS>loc.halfWidth-SPIKE_BORDER_INSET-.12)hit={x,z};
+    }
+   }
+   if(!hit)continue;
+   state.checkpointIndex=cp.id-1;state.nearestSampleIdx=cp.sampleIndex-1;state.rx=hit.x;state.rz=hit.z;
+   tick();
+   if(collisions.includes("SPIKED WALL")){
+    tested++;
+    assert.equal(state.checkpointIndex,cp.id-1,`${id}: death cannot grant CP ${cp.id}`);
+   }
+  }
+ }
+ assert(tested>=25,`tested checkpoints: ${tested}`);
 });

@@ -13,3 +13,12 @@ export function balancedCrewDirections(seats:readonly number[]):ThrustDirection[
   return {seatIndex,angle,outwardX:-Math.sin(angle),outwardZ:Math.cos(angle),arrow:ARROWS[compass],label:LABELS[compass]};
  });
 }
+
+/** Reflect fixed world-space thrust on the rotating camera's screen. This is
+ * display-only: neither the assigned seat nor its actual force ever changes. */
+export function screenThrustDirection(direction:ThrustDirection,boatHeading:number,forwardX:number,forwardZ:number):{arrow:string;label:string}{
+ const cameraHeading=Math.atan2(-forwardX,-forwardZ);
+ const angle=direction.angle+cameraHeading-boatHeading;
+ const compass=((Math.round(angle*8/(2*Math.PI))%8)+8)%8;
+ return {arrow:ARROWS[compass],label:LABELS[compass]};
+}

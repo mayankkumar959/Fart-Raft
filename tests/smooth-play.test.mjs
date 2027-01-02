@@ -16,6 +16,8 @@ const { GameEngine } = await import("../src/game/GameEngine.ts");
 const { buildRaftRig } = await import("../src/game/RaftBuilder.ts");
 const { buildTrackScene } = await import("../src/game/TrackBuilder.ts");
 const { buildCourseLayout } = await import("../src/game/TrackData.ts");
+const { COURSE_CATALOG, reverseCourseLayout } = await import("../src/game/features/catalog.ts");
+const { balancedCrewDirections, screenThrustDirection } = await import("../src/game/fixedCoop.ts");
 
 test("fixed simulation clock advances equivalent world time at 15, 30, 60 and 120 FPS",()=>{
   for(const fps of [15, 30, 60, 120]){
@@ -91,17 +93,80 @@ test("coarse HTTPS snapshots interpolate at render rate and packet loss extrapol
   const respawn=motion.advance(1/60,8000);
   assert.equal(respawn.x,2);assert.equal(respawn.z,4);
 });
-test("co-op camera direction stays identical during acceleration, turning inputs and shake events",()=>{
+function cameraHarness(layout,portrait=false){
   const h=Object.create(GameEngine.prototype);
-  Object.assign(h,{mode:"coop",cameraCenter:new THREE.Vector3(0,.8,0),camForward:new THREE.Vector2(0,-1),
-    camera:new THREE.PerspectiveCamera(52,1,0.5,320),touchScreen:false,rx:0,rz:0,cameraShake:0});
-  h.updateCamera(1/60);
+  const s=layout.checkpoints[0];
+  Object.assign(h,{mode:"coop",layout,nearestSampleIdx:s.sampleIndex,cameraCenter:new THREE.Vector3(),
+    camForward:new THREE.Vector2(0,-1),camLook:new THREE.Vector3(),camera:new THREE.PerspectiveCamera(portrait?62:52,portrait?390/844:16/9,.5,320),
+    touchScreen:portrait,rx:s.x,rz:s.z,cameraShake:0,coopHeading:Math.atan2(-s.tx,-s.tz),raftAngle:Math.atan2(-s.tx,-s.tz)});
+  h.snapCoopCamera();h.updateCamera(1/60);
+  return h;
+}
+test("co-op camera follows all course turns (including reverse) without rotating the boat or changing force directions",()=>{
+  for(const course of COURSE_CATALOG){
+    for(const reverse of [false,true]){
+      const layout=reverse?reverseCourseLayout(course.buildBaseLayout()):course.buildBaseLayout();
+      for(const portrait of [false,true]){
+        const h=cameraHarness(layout,portrait);
+        const fixed=h.raftAngle;
+        let turned=0, visible=0, count=0;
+        const samples=layout.samples;
+        for(let i=layout.checkpoints[0].sampleIndex;i<layout.finishLineIndex;i++){
+          const a=samples[i], b=samples[i+1];
+          const steps=Math.max(1, Math.ceil((b.dist-a.dist)/16.5*60));
+          for(let j=1;j<=steps;j++){
+            h.rx=a.x+(b.x-a.x)*j/steps;h.rz=a.z+(b.z-a.z)*j/steps;
+            h.nearestSampleIdx=i;h.cameraShake=2;
+            const prev=h.camera.quaternion.clone();
+            h.updateCamera(1/60);
+            const turn=prev.angleTo(h.camera.quaternion);
+            assert(turn<.24,course.levelId+" no camera jumps");
+            turned+=turn;
+            assert.equal(h.raftAngle,fixed);assert.equal(h.cameraShake,0);
+            h.camera.updateMatrixWorld();
+            const boat=new THREE.Vector3(h.rx,.8,h.rz).project(h.camera);
+            assert(Math.abs(boat.x)<.9&&Math.abs(boat.y)<.9,course.levelId+" raft visible");
+            const ahead=samples[Math.min(samples.length-1,i+5)];
+            const next=new THREE.Vector3(ahead.x,0,ahead.z).project(h.camera);
+            if(Math.abs(next.x)<1&&Math.abs(next.y)<1&&next.z<1)visible++;
+            count++;
+          }
+        }
+        assert(turned>1,course.levelId+" turns automatically");
+        assert(visible/count>.99,course.levelId+" turn ahead visible "+visible+"/"+count+" portrait="+portrait);
+        const cp=layout.checkpoints.at(-1);
+        h.rx=cp.x;h.rz=cp.z;h.nearestSampleIdx=cp.sampleIndex;
+        h.snapCoopCamera();h.updateCamera(1/60);h.camera.updateMatrixWorld();
+        const boat=new THREE.Vector3(cp.x,.8,cp.z).project(h.camera);
+        assert(Math.abs(boat.x)<.01 && Math.abs(boat.y)<.9,course.levelId+" respawn immediately in view");
+      }
+    }
+  }
+});
+test("co-op camera does not orbit in response to side-to-side motion or shake on a straight",()=>{
+  const layout=buildCourseLayout(),h=cameraHarness(layout);
+  const s=layout.samples[14];h.rx=s.x;h.rz=s.z;h.nearestSampleIdx=s.index;
+  h.snapCoopCamera();h.updateCamera(1/60);
   const orientation=h.camera.quaternion.clone();
   for(let i=0;i<120;i++){
-    h.rx+=Math.sin(i)*5;h.rz+=Math.cos(i)*4;h.cameraShake=2;
+    h.rx=s.x+Math.sin(i)*4;h.rz=s.z;h.cameraShake=2;
     h.updateCamera(i%2?1/30:1/120);
-    assert(h.camera.quaternion.angleTo(orientation)<1e-6);
-    assert.equal(h.cameraShake,0);
+    assert(h.camera.quaternion.angleTo(orientation)<1e-6);assert.equal(h.cameraShake,0);
+  }
+});
+test("fixed thrust arrows reflect screen angle after camera turns, all 3–6 seats and reverse heading",()=>{
+  for(let n=3;n<=6;n++)for(const boat of [0,Math.PI,.73]){
+    const dirs=balancedCrewDirections(Array.from({length:n},(_,i)=>i));
+    const fwd=(heading)=>[-Math.sin(heading),-Math.cos(heading)];
+    const original=dirs.map(d=>({...d}));
+    for(const d of dirs){
+      assert.equal(screenThrustDirection(d,boat,...fwd(boat)).arrow,d.arrow);
+      // A 90-degree rightward view rotation places old forward at screen left.
+      const arrows=["↑","↗","→","↘","↓","↙","←","↖"];
+      const idx=arrows.indexOf(d.arrow);
+      assert.equal(screenThrustDirection(d,boat,...fwd(boat-Math.PI/2)).arrow,arrows[(idx+6)%8]);
+    }
+    assert.deepEqual(dirs,original);
   }
 });
 function withCanvas(fn){

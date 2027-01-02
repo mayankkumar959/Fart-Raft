@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { balancedCrewDirections, type ThrustDirection } from "./fixedCoop";
+import { balancedCrewDirections, screenThrustDirection, type ThrustDirection } from "./fixedCoop";
 import { BEAR_SLOTS, MAX_COOP_PLAYERS, SOLO_SEATS, isRaftSeat, type RoomPlayer } from "@/lib/types";
 import type { GameEventPacket, NetPacket, PlayerInputPacket, WebRTCManager, WorldSnapshotPacket } from "@/lib/webrtc";
 import { computeComedyAwards, computeRunMedal, type SeatTelemetry } from "./features/awards";
@@ -648,7 +648,6 @@ export class GameEngine {
     if (snapped) {
       this.rx = s.x; this.rz = s.z; this.vx = s.vx; this.vz = s.vz;
       this.worldTime = s.worldTime;
-      this.snapCoopCamera();
     }
     this.raftAngle = this.mode==="coop"?this.coopHeading:s.angle;
     this.angularVel = this.mode==="coop"?0:s.angularVel;
@@ -663,6 +662,7 @@ export class GameEngine {
       sampleIndex < this.layout.samples.length
         ? sampleIndex
         : findNearestTrackSample(this.layout.samples, s.x, s.z, this.nearestSampleIdx).sample.index;
+    if (snapped) this.snapCoopCamera();
     this.popsCount = s.popsCount;
     this.popTimer = s.popTimer;
     this.spicyTimer = s.spicyTimer ?? 0;
@@ -800,9 +800,8 @@ export class GameEngine {
     this.raftRig.root.visible = true;
     this.raftRig.root.position.set(this.rx, 0, this.rz);
     this.raftRig.root.rotation.y = this.raftAngle;
-    const heading=this.mode==="coop"?this.layout.checkpoints[0]:cp;
-    this.camForward.set(heading.tx,heading.tz);
     if (this.mode === "coop") this.snapCoopCamera();
+    else this.camForward.set(cp.tx,cp.tz);
     if (playSplash) {
       this.sound.playWaterSplash(0.8);
       this.particles.spawnRipple(this.rx, this.rz, 1.0, 4.2, 0.9);
@@ -1431,21 +1430,54 @@ export class GameEngine {
     }
   }
 
+  // The camera follows the COURSE, not the raft yaw or a player's input.
+  // For guests, use the interpolated render position rather than jumping ahead
+  // to the latest received host index.
+  private coopCameraHeading(): number {
+    const samples = this.layout.samples;
+    const { sample, along } = findNearestTrackSample(samples, this.rx, this.rz, this.nearestSampleIdx);
+    // Same four-sample look-ahead as solo, interpolated between samples to
+    // prevent the camera from twitching at sample boundaries.
+    const idx = Math.min(samples.length - 1, sample.index + 4);
+    const ahead = samples[idx];
+    const before = samples[Math.max(0, idx - 1)];
+    const after = samples[Math.min(samples.length - 1, idx + 1)];
+    const step = Math.max(.01, (after.dist - before.dist) / Math.max(1, after.index - before.index));
+    const neighbor = along < 0 ? before : after;
+    const fraction = Math.min(1, Math.abs(along) / step);
+    const x = ahead.tx + (neighbor.tx - ahead.tx) * fraction;
+    const z = ahead.tz + (neighbor.tz - ahead.tz) * fraction;
+    return Math.atan2(x, -z);
+  }
+
   private snapCoopCamera(): void {
     this.cameraCenter.set(this.rx, .8, this.rz);
+    const heading = this.coopCameraHeading();
+    this.camForward.set(Math.sin(heading), -Math.cos(heading));
   }
 
   private updateCamera(dt: number): void {
     if (this.mode === "coop") {
-      // Camera position AND look direction must track the same translation.
-      // Separate damping made lateral motion look like unwanted boat rotation.
+      // Smooth the orbit by the shortest angle, including U-turns. Both
+      // camera and look target share one center: lateral drift cannot yaw
+      // the view, and the actual raft remains locked to coopHeading.
       const blend = 1 - Math.exp(-10 * dt);
       this.cameraCenter.x += (this.rx - this.cameraCenter.x) * blend;
       this.cameraCenter.z += (this.rz - this.cameraCenter.z) * blend;
-      const height = this.touchScreen && this.camera.aspect < 1 ? 20 : 18;
-      this.camera.position.set(this.cameraCenter.x - this.camForward.x * 11.8, height,
-        this.cameraCenter.z - this.camForward.y * 11.8);
-      this.camera.lookAt(this.cameraCenter);
+      const current = Math.atan2(this.camForward.x, -this.camForward.y);
+      const desired = this.coopCameraHeading();
+      const delta = Math.atan2(Math.sin(desired - current), Math.cos(desired - current));
+      const heading = current + delta * (1 - Math.exp(-4.5 * dt));
+      this.camForward.set(Math.sin(heading), -Math.cos(heading));
+      const portrait = this.touchScreen && this.camera.aspect < 1;
+      const height = portrait ? 24 : 18;
+      const followDist = 15.8;
+      const lookAhead = 5.2;
+      this.camera.position.set(this.cameraCenter.x - this.camForward.x * followDist, height,
+        this.cameraCenter.z - this.camForward.y * followDist);
+      this.camLook.set(this.cameraCenter.x + this.camForward.x * lookAhead, .8,
+        this.cameraCenter.z + this.camForward.y * lookAhead);
+      this.camera.lookAt(this.camLook);
       this.cameraShake = 0;
       return;
     }
@@ -1501,6 +1533,8 @@ export class GameEngine {
       const isHuman =
         this.mode === "solo" ? i === 0 : this.roomPlayers.some((p) => p.seatIndex === i);
       const isLocal = this.mode === "solo" ? i === 0 : i === this.localSeatIndex;
+      const assigned = this.mode === "coop" ? this.coopDirections.find(p => p.seatIndex === i) : undefined;
+      const displayDirection = assigned ? screenThrustDirection(assigned, this.coopHeading, this.camForward.x, this.camForward.y) : undefined;
       return {
         seatIndex: i,
         name: this.getSeatName(i),
@@ -1510,8 +1544,8 @@ export class GameEngine {
         braking: this.seatBraking[i],
         speaking: this.seatSpeaking[i],
         pressure: this.seatPressure[i],
-        directionArrow: this.mode==="coop"?this.coopDirections.find(p=>p.seatIndex===i)?.arrow:undefined,
-        directionLabel: this.mode==="coop"?this.coopDirections.find(p=>p.seatIndex===i)?.label:undefined
+        directionArrow: displayDirection?.arrow,
+        directionLabel: displayDirection?.label
       };
     });
 

@@ -78,7 +78,7 @@ function guest(){
  webrtc:null,guestPaused:false,lastHostSnapshotAt:performance.now(),hostPauseSignaled:false,
  remoteMotion:new SnapshotMotion(),guestHasPose:true,popTimer:0,lastSnapshotElapsed:50000,lastSnapshotPopping:false,lastSnapshotPopCount:0,
  rx:0,rz:0,vx:0,vz:0,nearestSampleIdx:0,layout,levelId:"original",courseName:"Classic Rapids",mutators:CLASSIC_MUTATORS,
- cameraCenter:new THREE.Vector3(),trackRig:{setCheckpointActivated:noop},raftRig:{root:{visible:true}},chiliManager:{resetAll:noop,applyCooldowns:noop},rivalRaft:{reset:noop},
+ cameraCenter:new THREE.Vector3(),camForward:new THREE.Vector2(0,-1),trackRig:{setCheckpointActivated:noop},raftRig:{root:{visible:true}},chiliManager:{resetAll:noop,applyCooldowns:noop},rivalRaft:{reset:noop},
  sound:{playVictoryFanfare:noop},particles:{spawnVictoryConfetti:noop},readCoopInput:()=>({thrust:false}),
  showBanner:noop,clearInputs:()=>{},onRunReset:()=>resets.push(g.runId),onRunFinished:(s)=>finishes.push(s)});
  return {g,resets,finishes,sent};

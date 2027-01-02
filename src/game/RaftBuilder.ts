@@ -35,7 +35,8 @@ export interface RaftRig {
     dt: number,
     farting: readonly boolean[],
     braking: readonly boolean[],
-    speed: number
+    speed: number,
+    fixedLevel?: boolean
   ) => void;
   getBearNozzleWorldPos: (seatIndex: number, target: THREE.Vector3) => THREE.Vector3;
 }
@@ -397,19 +398,22 @@ export function buildRaftRig(seatCount: number, cosmetics: CosmeticsConfig = DEF
     bear.calloutSprite.visible = true;
   };
 
+  const restScale = new THREE.Vector3(1, 1, 1);
   const updateAnimations = (
     time: number,
     dt: number,
     farting: readonly boolean[],
     braking: readonly boolean[],
-    speed: number
+    speed: number,
+    fixedLevel = false
   ) => {
     ringMesh.position.y = Math.sin(time * 3.1) * 0.075;
-    ringMesh.rotation.z = Math.sin(time * 2.4) * 0.035;
-    ringMesh.rotation.x = Math.cos(time * 2.0) * 0.03;
+    ringMesh.rotation.z = fixedLevel ? 0 : Math.sin(time * 2.4) * 0.035;
+    ringMesh.rotation.x = fixedLevel ? 0 : Math.cos(time * 2.0) * 0.03;
 
     for (let i = 0; i < bears.length; i++) {
       const b = bears[i];
+      if (!b.group.visible) continue;
       const isFarting = farting[i];
       const isBraking = braking[i];
 
@@ -418,8 +422,8 @@ export function buildRaftRig(seatCount: number, cosmetics: CosmeticsConfig = DEF
         b.torsoGroup.scale.set(1.12 * pulse, 0.92, 1.12 * pulse);
         b.torsoGroup.rotation.x = 0.24 + Math.sin(time * 28) * 0.06;
       } else {
-        b.torsoGroup.scale.lerp(new THREE.Vector3(1, 1, 1), 0.2);
-        b.torsoGroup.rotation.x = THREE.MathUtils.lerp(b.torsoGroup.rotation.x, Math.sin(time * 3 + i) * 0.04, 0.15);
+        b.torsoGroup.scale.lerp(restScale, 1 - Math.exp(-13.4 * dt));
+        b.torsoGroup.rotation.x = THREE.MathUtils.lerp(b.torsoGroup.rotation.x, Math.sin(time * 3 + i) * 0.04, 1 - Math.exp(-9.75 * dt));
       }
 
       if (b.hatSpinner) {

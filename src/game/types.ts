@@ -51,6 +51,8 @@ export interface GameHudState {
   bannerText: string | null;
   bannerTone: "info" | "danger" | "success" | "countdown";
   seats: SeatDisplayState[];
+  fps?: number;
+  graphicsQuality?: import("./smoothPlay").GraphicsQuality;
 }
 
 export interface RunFinishSummary {

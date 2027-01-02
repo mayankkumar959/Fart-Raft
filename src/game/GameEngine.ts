@@ -31,6 +31,7 @@ import {
   type LevelUpgradeRuntime
 } from "./levels/upgrades/optionalUpgrades";
 import { ParticleSystem } from "./ParticleSystem";
+import { AdaptiveGraphics, FixedStepClock, GRAPHICS, renderPixelRatio, SnapshotMotion } from "./smoothPlay";
 import { buildRaftRig, type RaftRig } from "./RaftBuilder";
 import { SoundEngine } from "./SoundEngine";
 import { fartStrengthForSpeed, isFartStrength, type FartStrength } from "./fartSamples";
@@ -181,7 +182,17 @@ export class GameEngine {
   private rafId = 0;
   private lastFrameMs = 0;
   private hudEmitAccum = 0;
-  private netSyncAccum = 0;
+  private lastNetworkMs = -Infinity;
+  private readonly fixedClock = new FixedStepClock();
+  private readonly remoteMotion = new SnapshotMotion();
+  private readonly graphics = new AdaptiveGraphics(this.touchScreen);
+  private lastGuestInputMs = -Infinity;
+  private lastGuestFart: boolean | null = null;
+  private lastSnapshotPopCount = -1;
+  private lastSnapshotPopping = false;
+  private lastSnapshotElapsed = 0;
+  private cameraCenter = new THREE.Vector3();
+  private guestHasPose = false;
   private rippleAccum = 0;
   private disposed = false;
 
@@ -230,8 +241,8 @@ export class GameEngine {
     this.sound = new SoundEngine();
 
     // Renderer
-    this.renderer = new THREE.WebGLRenderer({ antialias: !this.touchScreen, powerPreference: "high-performance" });
-    this.renderer.shadowMap.enabled = true;
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+    this.renderer.shadowMap.enabled = GRAPHICS[this.graphics.quality].shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -256,7 +267,7 @@ export class GameEngine {
     const sun = new THREE.DirectionalLight("#fff8e6", 1.35);
     sun.position.set(45, 75, 35);
     sun.castShadow = true;
-    const shadowResolution = this.touchScreen ? 1024 : 2048;
+    const shadowResolution = 1024;
     sun.shadow.mapSize.set(shadowResolution, shadowResolution);
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 260;
@@ -304,6 +315,7 @@ export class GameEngine {
     this.scene.add(this.raftRig.root);
     this.refreshOccupiedSeats();
     this.particles = new ParticleSystem(this.scene);
+    this.applyGraphicsQuality();
 
     // Spawn at Start Lagoon
     this.respawnAtCheckpoint(0, false);
@@ -332,6 +344,7 @@ export class GameEngine {
         e.preventDefault();
       }
       this.keys.add(code);
+      if (code === "Space" && this.mode === "coop" && !this.isHost) this.flushGuestInput();
 
       if (code === "KeyR" && !e.repeat && (this.mode === "solo" || this.isHost)) {
         this.resetFullRun();
@@ -347,6 +360,7 @@ export class GameEngine {
     };
     this.handleKeyUp = (e: KeyboardEvent) => {
       this.keys.delete(e.code);
+      if (e.code === "Space" && this.mode === "coop" && !this.isHost) this.flushGuestInput();
     };
     this.handlePointerDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
@@ -409,20 +423,38 @@ export class GameEngine {
     this.camera.aspect = width / height;
     this.camera.fov = this.touchScreen && height > width ? 62 : 52;
     this.camera.updateProjectionMatrix();
-    const maxPixelRatio = this.touchScreen ? Math.min(1.4, Math.sqrt(1_250_000 / (width * height))) : 2;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+    const ratio = renderPixelRatio(width, height, window.devicePixelRatio || 1, this.graphics.quality);
+    if (Math.abs(this.renderer.getPixelRatio() - ratio) > .001) this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(width, height);
   };
+
+  private applyGraphicsQuality(): void {
+    const profile = GRAPHICS[this.graphics.quality];
+    const changedShadows = this.renderer.shadowMap.enabled !== profile.shadows;
+    this.renderer.shadowMap.enabled = profile.shadows;
+    if (changedShadows) {
+      this.scene.traverse(object => {
+        if (object instanceof THREE.Mesh) {
+          for (const material of Array.isArray(object.material) ? object.material : [object.material]) material.needsUpdate = true;
+        }
+      });
+    }
+    this.particles.setBudget(profile.puffs, profile.ripples);
+    this.resizeRenderer();
+  }
 
   private clearInputs = (): void => {
     this.keys.clear();
     this.mouseFartPointer = null;
     this.touchAction = NEUTRAL_TOUCH_INPUT;
-    if (this.mode === "coop" && !this.isHost) this.sendGuestInput(false, false, 0);
+    if (this.mode === "coop" && !this.isHost) this.flushGuestInput(true);
   };
 
   private handleVisibility = (): void => {
     if (document.hidden) this.clearInputs();
+    this.lastFrameMs = performance.now();
+    this.fixedClock.reset();
+    this.graphics.resetWindow();
   };
 
   public setSoloScheme(scheme: SoloControlScheme): void {
@@ -450,6 +482,11 @@ export class GameEngine {
     }
     this.roomPlayers = players;
     this.refreshOccupiedSeats();
+    if (isHost !== this.isHost) {
+      this.fixedClock.reset();
+      this.remoteMotion.clear();
+      this.guestHasPose = false;
+    }
     this.isHost = isHost;
     this.localSeatIndex = localSeatIndex;
   }
@@ -472,8 +509,7 @@ export class GameEngine {
     this.touchAction = input;
     if (input.thrust || input.boost || input.brake || input.horizontal || input.vertical || input.turn) this.sound.unlock();
     if (this.mode === "coop" && !this.isHost) {
-      const { thrust, brake, turn, boost } = this.readCoopInput();
-      this.sendGuestInput(thrust, brake, turn, boost);
+      this.flushGuestInput();
     }
   }
 
@@ -520,10 +556,23 @@ export class GameEngine {
   }
 
   private applyRemoteSnapshot(s: WorldSnapshotPacket): void {
-    this.rx = THREE.MathUtils.lerp(this.rx, s.x, 0.45);
-    this.rz = THREE.MathUtils.lerp(this.rz, s.z, 0.45);
-    this.vx = s.vx;
-    this.vz = s.vz;
+    if (![s.worldTime, s.x, s.z, s.vx, s.vz, s.elapsedMs, s.popTimer, s.popsCount].every(Number.isFinite)) return;
+    const popping = s.popTimer > 0;
+    const discontinuity = !this.guestHasPose || s.popsCount !== this.lastSnapshotPopCount ||
+      popping !== this.lastSnapshotPopping || s.elapsedMs + 500 < this.lastSnapshotElapsed;
+    const snapped = this.remoteMotion.push({
+      t: s.worldTime, x: s.x, z: s.z, vx: s.vx, vz: s.vz,
+      rivalX: s.rivalX, rivalZ: s.rivalZ, rivalAngle: s.rivalAngle
+    }, performance.now(), discontinuity);
+    this.guestHasPose = true;
+    this.lastSnapshotPopCount = s.popsCount;
+    this.lastSnapshotPopping = popping;
+    this.lastSnapshotElapsed = s.elapsedMs;
+    if (snapped) {
+      this.rx = s.x; this.rz = s.z; this.vx = s.vx; this.vz = s.vz;
+      this.worldTime = s.worldTime;
+      this.snapCoopCamera();
+    }
     this.raftAngle = this.mode==="coop"?this.coopHeading:s.angle;
     this.angularVel = this.mode==="coop"?0:s.angularVel;
     this.elapsedMs = s.elapsedMs;
@@ -543,7 +592,6 @@ export class GameEngine {
     this.syncComboCount = s.syncComboCount ?? this.syncComboCount;
     this.chilisGrabbed = s.chilisGrabbed ?? this.chilisGrabbed;
     if (s.pickupCooldowns) this.chiliManager.applyCooldowns(s.pickupCooldowns);
-    this.worldTime = s.worldTime;
     this.seatFarting = [...s.seatFarting];
     this.seatBraking = [...s.seatBraking];
     this.seatPressure = [...s.seatPressure];
@@ -552,9 +600,6 @@ export class GameEngine {
       Number.isFinite(b.cooldown) && b.cooldown >= 0 && b.cooldown <= 2 &&
       typeof b.active === "boolean" && typeof b.locked === "boolean")) {
       this.seatBoost = s.seatBoost.map(b => ({ ...b }));
-    }
-    if (s.rivalX !== undefined && s.rivalZ !== undefined && s.rivalAngle !== undefined) {
-      this.rivalRaft.applyRemote(s.rivalX, s.rivalZ, s.rivalAngle);
     }
     const restarted = this.finished && !s.finished && s.elapsedMs < 500 && s.checkpointIndex === 0;
     if (restarted) {
@@ -621,6 +666,8 @@ export class GameEngine {
       });
     } else if (ev.event === "reset") {
       this.finished = false;
+      this.remoteMotion.clear();
+      this.guestHasPose = false;
       this.syncComboCount = 0; this.chilisGrabbed = 0; this.spicyTimer = 0;
       this.trackRig.setCheckpointActivated(0);
       this.chiliManager.resetAll();
@@ -689,6 +736,7 @@ export class GameEngine {
     this.raftRig.root.rotation.y = this.raftAngle;
     const heading=this.mode==="coop"?this.layout.checkpoints[0]:cp;
     this.camForward.set(heading.tx,heading.tz);
+    if (this.mode === "coop") this.snapCoopCamera();
     if (playSplash) {
       this.sound.playWaterSplash(0.8);
       this.particles.spawnRipple(this.rx, this.rz, 1.0, 4.2, 0.9);
@@ -800,11 +848,18 @@ export class GameEngine {
     return { thrust: this.keys.has("Space") || this.touchAction.thrust, boost:false, brake:false, turn:0 };
   }
 
-  private sendGuestInput(farting: boolean, braking: boolean, lean: number, boost = false): void {
+  private flushGuestInput(force = false): void {
+    if (this.mode !== "coop" || this.isHost) return;
     const host = this.roomPlayers.find((player) => player.isHost);
     if (!host) return;
+    const farting = this.readCoopInput().thrust;
+    const now = performance.now();
+    if (!force && farting === this.lastGuestFart && now - this.lastGuestInputMs < 50) return;
+    this.lastGuestFart = farting;
+    this.lastGuestInputMs = now;
     const packet: PlayerInputPacket = {
-      type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex, farting, braking: false, lean: 0, boost: false
+      type: "input", playerId: this.localPlayerId, seatIndex: this.localSeatIndex,
+      farting, braking: false, lean: 0, boost: false
     };
     this.webrtc?.sendTo(host.playerId, packet);
   }
@@ -890,11 +945,7 @@ export class GameEngine {
     // Fixed-seat co-op: only the local bear's thrust is accepted.
     const { thrust: localFart } = this.readCoopInput();
     if (!this.isHost) {
-      this.netSyncAccum += dt;
-      if (this.netSyncAccum >= 0.033) {
-        this.netSyncAccum = 0;
-        this.sendGuestInput(localFart, false, 0, false);
-      }
+      this.flushGuestInput();
       return { farting: this.seatFarting, braking, leans, boosts };
     }
     const now = performance.now();
@@ -1287,14 +1338,31 @@ export class GameEngine {
     }
   }
 
+  private snapCoopCamera(): void {
+    this.cameraCenter.set(this.rx, .8, this.rz);
+  }
+
   private updateCamera(dt: number): void {
+    if (this.mode === "coop") {
+      // Camera position AND look direction must track the same translation.
+      // Separate damping made lateral motion look like unwanted boat rotation.
+      const blend = 1 - Math.exp(-10 * dt);
+      this.cameraCenter.x += (this.rx - this.cameraCenter.x) * blend;
+      this.cameraCenter.z += (this.rz - this.cameraCenter.z) * blend;
+      const height = this.touchScreen && this.camera.aspect < 1 ? 20 : 18;
+      this.camera.position.set(this.cameraCenter.x - this.camForward.x * 11.8, height,
+        this.cameraCenter.z - this.camForward.y * 11.8);
+      this.camera.lookAt(this.cameraCenter);
+      this.cameraShake = 0;
+      return;
+    }
     const aheadIdx = Math.min(this.layout.samples.length - 1, this.nearestSampleIdx + 4);
     const ahead = this.layout.samples[aheadIdx] ?? this.layout.samples[0];
     const desiredFwd = new THREE.Vector2(ahead.tx, ahead.tz).normalize();
-    if(this.mode==="solo")this.camForward.lerp(desiredFwd, Math.min(1, dt * 2.6)).normalize();
+    this.camForward.lerp(desiredFwd, Math.min(1, dt * 2.6)).normalize();
 
-    const followDist = this.mode==="coop"?11.8:15.8;
-    const followHeight = this.mode==="coop" ? (this.touchScreen&&this.camera.aspect<1?20:18) : this.touchScreen && this.camera.aspect < 1 ? 15 : 13.6;
+    const followDist = 15.8;
+    const followHeight = this.touchScreen && this.camera.aspect < 1 ? 15 : 13.6;
 
     const targetPos = new THREE.Vector3(
       this.rx - this.camForward.x * followDist,
@@ -1303,9 +1371,9 @@ export class GameEngine {
     );
 
     const targetLook = new THREE.Vector3(
-      this.rx + this.camForward.x * (this.mode==="coop"?0:5.2),
+      this.rx + this.camForward.x * 5.2,
       0.8,
-      this.rz + this.camForward.y * (this.mode==="coop"?0:5.2)
+      this.rz + this.camForward.y * 5.2
     );
 
     this.camPos.lerp(targetPos, Math.min(1, dt * 5.5));
@@ -1373,7 +1441,9 @@ export class GameEngine {
       mutators: this.mutators,
       bannerText: this.bannerText,
       bannerTone: this.bannerTone,
-      seats
+      seats,
+      fps: this.graphics.fps,
+      graphicsQuality: this.graphics.quality
     });
   }
 
@@ -1381,15 +1451,18 @@ export class GameEngine {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const frameMs = Math.max(0, nowMs - this.lastFrameMs);
+    const dt = Math.min(.25, frameMs / 1000);
     this.lastFrameMs = nowMs;
+    if (document.hidden) return;
+    if (this.graphics.record(frameMs)) this.applyGraphicsQuality();
 
     if (this.mode === "solo" || this.isHost) {
-      this.stepHostSimulation(dt);
+      const steps = this.fixedClock.advance(dt, step => this.stepHostSimulation(step));
       if (this.mode === "coop" && this.isHost) {
-        this.netSyncAccum += dt;
-        if (this.netSyncAccum >= 0.033) {
-          this.netSyncAccum = 0;
+        // Send only a fresh simulated pose, roughly 30 Hz even on 120 Hz screens.
+        if (steps && nowMs - this.lastNetworkMs >= 31) {
+          this.lastNetworkMs = nowMs;
           const snap: WorldSnapshotPacket = {
             type: "snapshot",
             x: this.rx,
@@ -1423,7 +1496,14 @@ export class GameEngine {
         }
       }
     } else {
-      this.worldTime += dt;
+      const motion = this.remoteMotion.advance(dt, nowMs);
+      if (motion) {
+        this.rx = motion.x; this.rz = motion.z; this.vx = motion.vx; this.vz = motion.vz;
+        this.worldTime = motion.t;
+        if (motion.rivalX !== undefined && motion.rivalZ !== undefined && motion.rivalAngle !== undefined) {
+          this.rivalRaft.applyRemote(motion.rivalX, motion.rivalZ, motion.rivalAngle);
+        }
+      }
       if (this.spicyTimer > 0) this.spicyTimer = Math.max(0, this.spicyTimer - dt);
       this.computeLocalAndSeatInputs(dt);
       this.chiliManager.update(this.worldTime, dt, this.rx, this.rz, false);
@@ -1438,13 +1518,18 @@ export class GameEngine {
 
     // Update 3D Raft Transform, Hats, Callout Bubbles & Nametags
     this.raftRig.root.position.set(this.rx, 0, this.rz);
-    this.raftRig.root.rotation.y = this.raftAngle;
+    if (this.mode === "coop") {
+      this.raftAngle = this.coopHeading;
+      this.angularVel = 0;
+      this.raftRig.root.rotation.set(0, this.coopHeading, 0);
+    } else this.raftRig.root.rotation.y = this.raftAngle;
     this.raftRig.updateAnimations(
       this.worldTime,
       dt,
       this.seatFarting,
       this.seatBraking,
-      Math.hypot(this.vx, this.vz)
+      Math.hypot(this.vx, this.vz),
+      this.mode === "coop"
     );
 
     for (let i = 0; i < this.seatCount; i++) {
@@ -1474,7 +1559,7 @@ export class GameEngine {
     this.renderer.render(this.scene, this.camera);
 
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.066) {
+    if (this.hudEmitAccum >= 0.1) {
       this.hudEmitAccum = 0;
       this.emitHudSnapshot();
     }
@@ -1500,6 +1585,7 @@ export class GameEngine {
     const resources = new Set<THREE.BufferGeometry | THREE.Material | THREE.Texture>();
     this.scene.traverse((object) => {
       if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points || object instanceof THREE.Sprite) {
+        if (object instanceof THREE.InstancedMesh) object.dispose();
         if (!(object instanceof THREE.Sprite)) resources.add(object.geometry);
         for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
           resources.add(material);

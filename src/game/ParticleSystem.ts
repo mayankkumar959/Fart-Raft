@@ -29,9 +29,11 @@ export class ParticleSystem {
   private ripples: RippleRing[] = [];
   private puffGeo: THREE.DodecahedronGeometry;
   private rippleGeo: THREE.RingGeometry;
+  private puffBudget = 180;
+  private rippleBudget = 48;
 
   constructor(scene: THREE.Scene) {
-    this.puffGeo = new THREE.DodecahedronGeometry(0.42, 1);
+    this.puffGeo = new THREE.DodecahedronGeometry(0.42, 0);
     this.rippleGeo = new THREE.RingGeometry(0.75, 1.0, 24);
     this.rippleGeo.rotateX(-Math.PI / 2);
 
@@ -80,16 +82,21 @@ export class ParticleSystem {
     }
   }
 
+  public setBudget(puffs: number, ripples: number): void {
+    this.puffBudget = Math.max(1, Math.min(this.puffs.length, puffs));
+    this.rippleBudget = Math.max(1, Math.min(this.ripples.length, ripples));
+  }
+
   private getFreePuff(): PuffParticle | null {
-    for (const p of this.puffs) {
-      if (!p.active) return p;
+    for (let i = 0; i < this.puffBudget; i++) {
+      if (!this.puffs[i].active) return this.puffs[i];
     }
     return null;
   }
 
   private getFreeRipple(): RippleRing | null {
-    for (const r of this.ripples) {
-      if (!r.active) return r;
+    for (let i = 0; i < this.rippleBudget; i++) {
+      if (!this.ripples[i].active) return this.ripples[i];
     }
     return null;
   }

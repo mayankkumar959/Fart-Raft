@@ -212,30 +212,32 @@ function buildArchway(
   return group;
 }
 
-function buildCartoonTree(scale = 1): THREE.Group {
-  const tree = new THREE.Group();
-  const trunkMat = new THREE.MeshStandardMaterial({ color: "#8c5228", roughness: 0.85 });
-  const leafMat1 = new THREE.MeshStandardMaterial({ color: "#3eb535", roughness: 0.72 });
-  const leafMat2 = new THREE.MeshStandardMaterial({ color: "#57cf44", roughness: 0.72 });
+// Repeated decoration shares draw calls and geometry, in small spatial chunks
+// so Three can still cull the distant river. Collision data is independent.
+function addInstances(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material,
+  transforms: THREE.Matrix4[], castShadow = false): void {
+  if (!transforms.length) return;
+  const mesh = new THREE.InstancedMesh(geo, mat, transforms.length);
+  mesh.castShadow = castShadow;
+  transforms.forEach((m, i) => mesh.setMatrixAt(i, m));
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.computeBoundingSphere();
+  parent.add(mesh);
+}
 
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.54, 3.2, 8), trunkMat);
-  trunk.position.y = 1.6;
-  trunk.castShadow = true;
-  tree.add(trunk);
-
-  const canopy1 = new THREE.Mesh(new THREE.DodecahedronGeometry(2.1, 1), leafMat1);
-  canopy1.position.set(0, 3.8, 0);
-  canopy1.scale.set(1.1, 0.9, 1.1);
-  canopy1.castShadow = true;
-  tree.add(canopy1);
-
-  const canopy2 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.45, 1), leafMat2);
-  canopy2.position.set(0.85, 4.7, 0.55);
-  canopy2.castShadow = true;
-  tree.add(canopy2);
-
-  tree.scale.setScalar(scale);
-  return tree;
+function addTreeBatches(scene: THREE.Scene, trees: THREE.Matrix4[]): void {
+  const components = [
+    { geo: new THREE.CylinderGeometry(.36, .54, 3.2, 8), mat: new THREE.MeshStandardMaterial({color: "#8c5228", roughness: .85}), pos: [0, 1.6, 0], scale: [1, 1, 1] },
+    { geo: new THREE.DodecahedronGeometry(2.1, 1), mat: new THREE.MeshStandardMaterial({color: "#3eb535", roughness: .72}), pos: [0, 3.8, 0], scale: [1.1, .9, 1.1] },
+    { geo: new THREE.DodecahedronGeometry(1.45, 1), mat: new THREE.MeshStandardMaterial({color: "#57cf44", roughness: .72}), pos: [.85, 4.7, .55], scale: [1, 1, 1] }
+  ];
+  for (const c of components) {
+    const local = new THREE.Object3D();
+    local.position.fromArray(c.pos); local.scale.fromArray(c.scale); local.updateMatrix();
+    for (let i = 0; i < trees.length; i += 8) {
+      addInstances(scene, c.geo, c.mat, trees.slice(i, i + 8).map(t => t.clone().multiply(local.matrix)), true);
+    }
+  }
 }
 
 function buildSpikedDoorPanel(width: number, height: number, thickness: number): THREE.Group {
@@ -270,19 +272,22 @@ function buildSpikedDoorPanel(width: number, height: number, thickness: number):
   const spikeGeo = new THREE.ConeGeometry(0.24, 0.72, 7);
   const cols = Math.max(3, Math.floor(width / 1.15));
   const rows = 3;
+  const matrices: THREE.Matrix4[] = [];
+  const spike = new THREE.Object3D();
   for (let c = 0; c < cols; c++) {
     for (let r = 0; r < rows; r++) {
       const sx = 0.65 + (c / Math.max(1, cols - 1)) * (width - 1.3);
       const sy = 0.9 + (r / (rows - 1)) * (height - 1.8);
       for (const face of [-1, 1]) {
-        const sp = new THREE.Mesh(spikeGeo, spikeMat);
-        sp.position.set(sx, sy, face * (thickness / 2 + 0.28));
-        sp.rotation.x = face * (Math.PI / 2);
-        panel.add(sp);
+        spike.position.set(sx, sy, face * (thickness / 2 + 0.28));
+        spike.rotation.x = face * (Math.PI / 2);
+        spike.updateMatrix();
+        matrices.push(spike.matrix.clone());
       }
     }
   }
 
+  addInstances(panel, spikeGeo, spikeMat, matrices);
   return panel;
 }
 
@@ -310,17 +315,19 @@ export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout, theme?
 
   // 2. Fluffy low-poly clouds in the sunny sky
   const cloudMat = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.9 });
-  for (let i = 0; i < 24; i++) {
-    const cloud = new THREE.Group();
-    const puffs = 3 + (i % 3);
-    for (let p = 0; p < puffs; p++) {
-      const m = new THREE.Mesh(new THREE.DodecahedronGeometry(3.5 + (p % 2) * 1.8, 1), cloudMat);
-      m.position.set((p - 1) * 3.8, (p % 2) * 1.1, (p % 3) * 1.2);
-      m.scale.set(1.2, 0.7, 1.0);
-      cloud.add(m);
+  const cloudGeo = new THREE.DodecahedronGeometry(1, 1);
+  for (let base = 0; base < 24; base += 4) {
+    const matrices: THREE.Matrix4[] = [];
+    const puff = new THREE.Object3D();
+    for (let i = base; i < base + 4; i++) {
+      for (let p = 0; p < 3 + (i % 3); p++) {
+        const radius = 3.5 + (p % 2) * 1.8;
+        puff.position.set(-140 + ((i * 53) % 280) + (p - 1) * 3.8, 42 + (i % 4) * 6 + (p % 2) * 1.1, 40 - i * 24 + (p % 3) * 1.2);
+        puff.scale.set(radius * 1.2, radius * .7, radius);
+        puff.updateMatrix(); matrices.push(puff.matrix.clone());
+      }
     }
-    cloud.position.set(-140 + ((i * 53) % 280), 42 + (i % 4) * 6, 40 - i * 24);
-    scene.add(cloud);
+    addInstances(scene, cloudGeo, cloudMat, matrices);
   }
 
   // 3. Continuous River Canal Banks (Green grass lip + Orange sandy canyon terraces + Purple spike bumper)
@@ -406,30 +413,30 @@ export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout, theme?
   // Rotate cone so tip points along +Z initially
   wallSpikeGeo.rotateX(Math.PI / 2);
   const wallSpikeMat = new THREE.MeshStandardMaterial({ color: "#f8fafc", roughness: 0.25, metalness: 0.1 });
-  const spikeInstanced = new THREE.InstancedMesh(wallSpikeGeo, wallSpikeMat, spikePositions.length);
-  spikeInstanced.castShadow = true;
-
   const dummy = new THREE.Object3D();
-  spikePositions.forEach((sp, idx) => {
-    dummy.position.copy(sp.pos);
-    dummy.rotation.set(0, Math.atan2(sp.dirX, sp.dirZ), 0);
-    dummy.updateMatrix();
-    spikeInstanced.setMatrixAt(idx, dummy.matrix);
-  });
-  spikeInstanced.instanceMatrix.needsUpdate = true;
-  scene.add(spikeInstanced);
+  for (let i = 0; i < spikePositions.length; i += 64) {
+    const matrices = spikePositions.slice(i, i + 64).map(sp => {
+      dummy.position.copy(sp.pos);
+      dummy.rotation.set(0, Math.atan2(sp.dirX, sp.dirZ), 0);
+      dummy.updateMatrix();
+      return dummy.matrix.clone();
+    });
+    addInstances(scene, wallSpikeGeo, wallSpikeMat, matrices, true);
+  }
 
   // 5. Decorative Cartoon Trees & Start Lagoon Lily Pads
+  const trees: THREE.Matrix4[] = [];
   for (let i = 4; i < samples.length - 4; i += 11) {
     const s = samples[i];
     for (const side of [-1, 1]) {
       const distOut = s.halfWidth + 5.5 + ((i * 7 + (side > 0 ? 3 : 0)) % 9);
-      const tree = buildCartoonTree(0.85 + ((i * 13) % 5) * 0.14);
-      tree.position.set(s.x + side * s.nx * distOut, 2.55, s.z + side * s.nz * distOut);
-      tree.rotation.y = (i * 1.3) % (Math.PI * 2);
-      scene.add(tree);
+      dummy.position.set(s.x + side * s.nx * distOut, 2.55, s.z + side * s.nz * distOut);
+      dummy.rotation.set(0, (i * 1.3) % (Math.PI * 2), 0);
+      dummy.scale.setScalar(.85 + ((i * 13) % 5) * .14);
+      dummy.updateMatrix(); trees.push(dummy.matrix.clone());
     }
   }
+  addTreeBatches(scene, trees);
 
   // Lily pads in Start Lagoon
   const lilyMat = new THREE.MeshStandardMaterial({ color: "#44bd32", roughness: 0.65 });
@@ -582,13 +589,15 @@ export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout, theme?
     // Downward white conical spikes underneath the beam
     const spGeo = new THREE.ConeGeometry(0.32, 0.95, 7);
     const spikeCount = 11;
+    const matrices: THREE.Matrix4[] = [];
+    const spike = new THREE.Object3D();
     for (let k = 0; k < spikeCount; k++) {
       const fx = -c.halfWidth + 0.8 + (k / (spikeCount - 1)) * (c.halfWidth * 2 - 1.6);
-      const sp = new THREE.Mesh(spGeo, crusherSpikeMat);
-      sp.position.set(fx, -0.35, 0);
-      sp.rotation.x = Math.PI;
-      beamGroup.add(sp);
+      spike.position.set(fx, -0.35, 0);
+      spike.rotation.x = Math.PI;
+      spike.updateMatrix(); matrices.push(spike.matrix.clone());
     }
+    addInstances(beamGroup, spGeo, crusherSpikeMat, matrices);
     beamGroup.position.y = 7.4;
     group.add(beamGroup);
 
@@ -629,18 +638,19 @@ export function buildTrackScene(scene: THREE.Scene, layout: CourseLayout, theme?
 
     // Ring of spikes + top spike
     const spGeo = new THREE.ConeGeometry(0.24, 0.72, 6);
-    const topSp = new THREE.Mesh(spGeo, mineSpikeMat);
-    topSp.position.set(0, m.radius * 0.86 + 0.32, 0);
-    group.add(topSp);
+    const spike = new THREE.Object3D();
+    spike.position.set(0, m.radius * 0.86 + 0.32, 0);
+    spike.updateMatrix();
+    const matrices = [spike.matrix.clone()];
 
     for (let k = 0; k < 6; k++) {
       const a = (k / 6) * Math.PI * 2;
-      const sp = new THREE.Mesh(spGeo, mineSpikeMat);
-      sp.position.set(Math.cos(a) * m.radius * 0.76, 0.62, Math.sin(a) * m.radius * 0.76);
-      sp.rotation.z = -Math.cos(a) * 0.95;
-      sp.rotation.x = Math.sin(a) * 0.95;
-      group.add(sp);
+      spike.position.set(Math.cos(a) * m.radius * 0.76, 0.62, Math.sin(a) * m.radius * 0.76);
+      spike.rotation.z = -Math.cos(a) * 0.95;
+      spike.rotation.x = Math.sin(a) * 0.95;
+      spike.updateMatrix(); matrices.push(spike.matrix.clone());
     }
+    addInstances(group, spGeo, mineSpikeMat, matrices);
 
     group.position.set(m.baseX, 0, m.baseZ);
     scene.add(group);

@@ -72,7 +72,7 @@ export function InGameHUD(props: InGameHUDProps) {
           : "bg-slate-900/90 border-sky-300 text-white";
 
   return (
-    <div className={styles.overlay}>
+    <div className={styles.overlay} data-graphics-quality={hud.graphicsQuality}>
       {/* TOP BAR */}
       <div className={styles.toolbar} onClick={(event) => {
         if (event.detail > 0 && event.target instanceof Element) event.target.closest("button")?.blur();
@@ -157,6 +157,7 @@ export function InGameHUD(props: InGameHUDProps) {
                 style={{ width: `${hud.progressPercent}%` }}
               />
             </div>
+            {Boolean(hud.fps) && <span className="rounded-full bg-slate-900/85 px-2 py-0.5 text-[10px] font-mono font-bold text-white" title={`Local frame rate · Auto graphics: ${hud.graphicsQuality}`}>{hud.fps} FPS</span>}
             {props.mode === "coop" && (
               <span
                 className="rounded-full bg-slate-900/85 px-2 py-0.5 text-[10px] font-mono font-bold text-white"

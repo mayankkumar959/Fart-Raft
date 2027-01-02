@@ -237,8 +237,8 @@ export function createRivalRaftController(
   const applyRemote = (rx: number, rz: number, ra: number) => {
     if (!enabled) return;
     root.visible = true;
-    x = THREE.MathUtils.lerp(x, rx, 0.45);
-    z = THREE.MathUtils.lerp(z, rz, 0.45);
+    x = rx;
+    z = rz;
     angle = ra;
     root.position.set(x, 0.04, z);
     root.rotation.y = angle;
